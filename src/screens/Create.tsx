@@ -171,7 +171,7 @@ export function CreateScreen() {
   const working = phase.t === 'working';
 
   return (
-    <div className="screen screen-enter">
+    <div className="screen">
       <TopBar />
       <h1 className="large-title">Create a sound</h1>
       <p className="subtitle">Describe it. ElevenLabs makes it; Sleepy keeps it as a layer.</p>
@@ -372,7 +372,7 @@ export function CreateScreen() {
           <div className="list">
             {sounds.map((s) => (
               <div className="row" key={s.id}>
-                <span className="tile-icon" style={{ ['--h' as string]: s.hue }} aria-hidden="true">
+                <span className="tile-icon" aria-hidden="true">
                   <SoundIcon name="sparkle" size={20} />
                 </span>
                 <span className="row-text">

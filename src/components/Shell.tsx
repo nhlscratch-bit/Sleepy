@@ -30,7 +30,7 @@ export function TabBar() {
               window.scrollTo({ top: 0 });
             }}
           >
-            <Icon size={24} strokeWidth={tab === id ? 2.1 : 1.75} />
+            <Icon size={24} strokeWidth={tab === id ? 2.2 : 1.7} />
             {label}
           </button>
         ))}
@@ -63,11 +63,7 @@ export function MiniPlayer() {
         tabIndex={shown ? 0 : -1}
         aria-label={`Open mixer, ${title}`}
       >
-        <span className="dots" aria-hidden="true">
-          {active.slice(0, 6).map((d) => (
-            <i key={d.id} style={{ ['--h' as string]: d.hue }} />
-          ))}
-        </span>
+        <span className="live-dot" data-on={playing} aria-hidden="true" />
         <span className="row-text">
           <span className="row-title" style={{ fontSize: 15 }}>
             {title}
@@ -95,35 +91,8 @@ export function MiniPlayer() {
   );
 }
 
-const BLOB_SPOTS = [
-  [18, 22],
-  [82, 30],
-  [30, 70],
-  [76, 78],
-  [50, 45],
-  [10, 92],
-  [92, 60],
-  [55, 8],
-];
-
-/** The room quietly takes on the colour of what is playing. */
+/** A faint moonlit sky that warms toward green while something plays. */
 export function Ambient() {
-  const defs = useDefs();
-  const layers = useApp((s) => s.layers);
   const playing = useApp((s) => s.playing);
-  return (
-    <div className="ambient" aria-hidden="true">
-      {defs.map((d, i) => {
-        const [x, y] = BLOB_SPOTS[i % BLOB_SPOTS.length];
-        return (
-          <span
-            key={d.id}
-            className="ambient-blob"
-            data-on={Boolean(playing && layers[d.id]?.on)}
-            style={{ left: `${x}%`, top: `${y}%`, ['--h' as string]: d.hue }}
-          />
-        );
-      })}
-    </div>
-  );
+  return <div className="ambient" data-playing={playing} aria-hidden="true" />;
 }

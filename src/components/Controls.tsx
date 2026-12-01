@@ -46,16 +46,21 @@ export function Segmented<T extends string | number>({
   value,
   onChange,
   label,
+  tone,
+  active,
 }: {
   options: { value: T; label: string }[];
   value: T;
   onChange: (v: T) => void;
   label: string;
+  /** Colour the selected segment (e.g. blue for the sleep timer) while `active`. */
+  tone?: 'blue';
+  active?: boolean;
 }) {
   const idx = Math.max(0, options.findIndex((o) => o.value === value));
   const id = useId();
   return (
-    <div className="segmented" role="radiogroup" aria-label={label} id={id}>
+    <div className="segmented" role="radiogroup" aria-label={label} id={id} data-tone={tone} data-active={active}>
       <span
         className="segmented-thumb"
         aria-hidden="true"

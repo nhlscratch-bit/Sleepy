@@ -171,7 +171,7 @@ export function WatchScreen({ active }: { active: boolean }) {
   const vidPct = videoVolumeForBalance(balance);
 
   return (
-    <div className={active ? 'screen screen-enter' : 'screen'} hidden={!active}>
+    <div className="screen" hidden={!active}>
       <TopBar />
       <h1 className="large-title">Watch</h1>
       <p className="subtitle">Something quiet on screen, your mix underneath.</p>
@@ -295,8 +295,7 @@ export function WatchScreen({ active }: { active: boolean }) {
             Want search here?{' '}
             <button
               type="button"
-              className="btn-ghost"
-              style={{ color: 'var(--lantern)', fontWeight: 600, minHeight: 44 }}
+              className="btn-link"
               onClick={() => useApp.getState().setSettingsOpen(true)}
             >
               Add a YouTube API key
