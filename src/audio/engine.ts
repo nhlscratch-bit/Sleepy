@@ -1,621 +1,563 @@
-import { meanInterval } from '../lib/gains'
-import type { SoundKind } from '../lib/elevenlabs'
-import { loopRegion } from './measure'
+import { frequencyToMeanInterval, type LayerDef } from './catalog';
 
-export type EngineAsset = {
-  key: string
-  gain: number
-  load: () => Promise<ArrayBuffer>
+/**
+ * Sleepy's audio engine.
+ *
+ * Graph:
+ *   layer sources → layerGain → analyser ─┐
+ *   preview ──────────────────────────────┤
+ *                                         ▼
+ *                    master (user volume) → balance (mix vs video)
+ *                    → fade (sleep timer / pause) → limiter → output
+ *
+ * Loops are AudioBufferSourceNodes with `loop = true` over a buffer whose seam has
+ * been pre-crossfaded, so they repeat without a gap or click. One-shots are
+ * scheduled on a jittered timer with random variant, level, pan and a hair of pitch.
+ */
+
+export interface LayerParams {
+  on: boolean;
+  volume: number; // 0..1
+  frequency: number; // 0..1, one-shots only
 }
 
-export type EngineLayer = {
-  id: string
-  kind: SoundKind
-  profile: string
-  volume: number
-  frequency: number
-  assets: EngineAsset[]
+type OutputMode = 'direct' | 'element';
+
+interface LayerRuntime {
+  def: LayerDef;
+  params: LayerParams;
+  gain: GainNode;
+  analyser: AnalyserNode;
+  levelBuf: Float32Array;
+  /** Loop source currently sounding. */
+  loopSource?: AudioBufferSourceNode;
+  loopGain?: GainNode;
+  /** One-shot scheduler handle. */
+  timer?: number;
+  lastVariant?: number;
+  /** Bumped every time the layer is switched on/off to cancel stale async work. */
+  epoch: number;
+  loading: boolean;
 }
 
-type Loaded = {
-  buffer: AudioBuffer
-  gain: number
-  offset: number
-  duration: number
+const FADE_IN = 1.4;
+const FADE_OUT = 0.7;
+
+function dbToGain(db: number) {
+  return Math.pow(10, db / 20);
 }
 
-type Scheduled = {
-  src: AudioBufferSourceNode
-  when: number
-  nodes: AudioNode[]
+/** Volume sliders feel linear when mapped through a gentle power curve. */
+export function sliderToGain(v: number) {
+  return Math.pow(Math.min(1, Math.max(0, v)), 1.8);
 }
 
-const HORIZON = 95 * 60
-
-function contextCtor(): typeof AudioContext {
-  const legacy = window as Window & { webkitAudioContext?: typeof AudioContext }
-  return window.AudioContext ?? legacy.webkitAudioContext!
+function rms(buffer: AudioBuffer): number {
+  let sum = 0;
+  let n = 0;
+  for (let c = 0; c < buffer.numberOfChannels; c++) {
+    const d = buffer.getChannelData(c);
+    // Sample every 4th frame; plenty for loudness estimation.
+    for (let i = 0; i < d.length; i += 4) {
+      sum += d[i] * d[i];
+      n++;
+    }
+  }
+  return Math.sqrt(sum / Math.max(1, n));
 }
 
-class Voice {
-  kind: SoundKind = 'loop'
-  profile = 'custom'
-  frequency = 0.35
-  playing = false
-  cursor = 0
-  pendingTarget = 0
-  private wantGen = 0
-  private buffers: Loaded[] | null = null
-  private loading: Promise<void> | null = null
-  private sources: Scheduled[] = []
-  readonly gain: GainNode
-  private readonly analyser: AnalyserNode
-  private readonly time: Uint8Array<ArrayBuffer>
-
-  constructor(
-    readonly id: string,
-    private readonly engine: MixerEngine,
-  ) {
-    const ctx = engine.context
-    this.gain = ctx.createGain()
-    this.gain.gain.value = 0
-    this.analyser = ctx.createAnalyser()
-    this.analyser.fftSize = 256
-    this.analyser.smoothingTimeConstant = 0.75
-    this.time = new Uint8Array(this.analyser.fftSize)
-    this.gain.connect(this.analyser)
-    this.analyser.connect(engine.input)
-  }
-
-  bumpWant(): number {
-    this.wantGen += 1
-    return this.wantGen
-  }
-
-  cancelWant(): void {
-    this.wantGen += 1
-  }
-
-  stillWanted(gen: number): boolean {
-    return gen === this.wantGen
-  }
-
-  load(assets: EngineAsset[]): Promise<void> {
-    if (this.buffers) return Promise.resolve()
-    if (!this.loading) {
-      this.loading = (async () => {
-        const decoded: Loaded[] = []
-        for (const asset of assets) {
-          const buffer = await this.engine.decode(asset)
-          const region = this.kind === 'loop' ? loopRegion(buffer) : { offset: 0, duration: buffer.duration }
-          decoded.push({
-            buffer,
-            gain: asset.gain,
-            offset: region.offset,
-            duration: region.duration,
-          })
-        }
-        this.buffers = decoded
-      })().catch((error) => {
-        this.loading = null
-        throw error
-      })
-    }
-    return this.loading
-  }
-
-  start(volume: number): void {
-    const now = this.engine.context.currentTime
-    this.playing = true
-    this.cursor = this.kind === 'oneshot' ? now + 0.35 + Math.random() * 1.1 : now + 0.06
-    this.gain.gain.cancelScheduledValues(now)
-    this.gain.gain.setValueAtTime(this.gain.gain.value, now)
-    this.gain.gain.linearRampToValueAtTime(volume, now + 0.22)
-  }
-
-  setVolume(volume: number): void {
-    const now = this.engine.context.currentTime
-    this.gain.gain.cancelScheduledValues(now)
-    this.gain.gain.setTargetAtTime(volume, now, 0.04)
-  }
-
-  retune(frequency: number): void {
-    this.frequency = frequency
-    if (!this.playing || this.kind !== 'oneshot') return
-    const now = this.engine.context.currentTime
-    this.sources = this.sources.filter((item) => {
-      if (item.when > now + 0.45) {
-        try {
-          item.src.stop()
-        } catch {
-          /* already stopped */
-        }
-        return false
-      }
-      return true
-    })
-    this.cursor = now + 0.45
-  }
-
-  stop(): void {
-    const was = this.playing
-    this.playing = false
-    const now = this.engine.context.currentTime
-    this.gain.gain.cancelScheduledValues(now)
-    this.gain.gain.setValueAtTime(Math.max(0.0001, this.gain.gain.value), now)
-    this.gain.gain.linearRampToValueAtTime(0, now + 0.18)
-    const doomed = this.sources.slice()
-    window.setTimeout(() => {
-      if (this.playing) return
-      for (const item of doomed) {
-        try {
-          item.src.stop()
-        } catch {
-          /* already stopped */
-        }
-      }
-      if (!this.playing) this.sources = []
-    }, was ? 200 : 0)
-  }
-
-  scheduleUntil(limit: number): void {
-    if (!this.playing || !this.buffers?.length) return
-    const now = this.engine.context.currentTime
-    if (this.cursor < now + 0.05) this.cursor = now + 0.08
-    let guard = 0
-    while (this.cursor < limit && guard < 80) {
-      guard += 1
-      if (this.kind === 'loop') this.spawnLoop(this.cursor)
-      else this.spawnShot(this.cursor)
+function peak(buffer: AudioBuffer): number {
+  let p = 0;
+  for (let c = 0; c < buffer.numberOfChannels; c++) {
+    const d = buffer.getChannelData(c);
+    for (let i = 0; i < d.length; i++) {
+      const a = Math.abs(d[i]);
+      if (a > p) p = a;
     }
   }
-
-  level(): number {
-    if (!this.playing) return 0
-    this.analyser.getByteTimeDomainData(this.time)
-    let sum = 0
-    for (let i = 0; i < this.time.length; i += 1) {
-      const v = ((this.time[i] ?? 128) - 128) / 128
-      sum += v * v
-    }
-    const rms = Math.sqrt(sum / this.time.length)
-    return Math.max(0, Math.min(1, (rms - 0.008) / 0.1))
-  }
-
-  private spawnLoop(when: number): void {
-    const bed = this.buffers![0]
-    const overlap = Math.min(0.18, bed.duration * 0.08)
-    const ctx = this.engine.context
-    const src = ctx.createBufferSource()
-    src.buffer = bed.buffer
-    const env = ctx.createGain()
-    const end = when + bed.duration
-    env.gain.setValueAtTime(0, when)
-    env.gain.linearRampToValueAtTime(bed.gain, when + overlap)
-    env.gain.setValueAtTime(bed.gain, Math.max(when + overlap, end - overlap))
-    env.gain.linearRampToValueAtTime(0, end)
-    src.connect(env)
-    env.connect(this.gain)
-    src.start(when, bed.offset, bed.duration)
-    src.stop(end + 0.04)
-    this.track(src, when, [env])
-    this.cursor = end - overlap
-  }
-
-  private spawnShot(when: number): void {
-    const choice = this.buffers![Math.floor(Math.random() * this.buffers!.length)]
-    const ctx = this.engine.context
-    const src = ctx.createBufferSource()
-    src.buffer = choice.buffer
-    const env = ctx.createGain()
-    const pan = ctx.createStereoPanner()
-    const amp = choice.gain * (0.84 + Math.random() * 0.16)
-    pan.pan.setValueAtTime((Math.random() * 2 - 1) * 0.5, when)
-    const dur = choice.buffer.duration
-    const attack = Math.min(0.04, dur * 0.08)
-    const release = Math.min(0.45, Math.max(0.06, dur * 0.28))
-    env.gain.setValueAtTime(0, when)
-    env.gain.linearRampToValueAtTime(amp, when + attack)
-    env.gain.setValueAtTime(amp, Math.max(when + attack, when + dur - release))
-    env.gain.linearRampToValueAtTime(0, when + dur)
-    src.connect(env)
-    env.connect(pan)
-    pan.connect(this.gain)
-    src.start(when)
-    src.stop(when + dur + 0.04)
-    this.track(src, when, [env, pan])
-    const mean = meanInterval(this.profile, this.frequency)
-    this.cursor = when + Math.max(4, mean * (0.65 + Math.random() * 0.7))
-  }
-
-  private track(src: AudioBufferSourceNode, when: number, nodes: AudioNode[]): void {
-    const rec: Scheduled = { src, when, nodes }
-    this.sources.push(rec)
-    src.onended = () => {
-      for (const node of nodes) node.disconnect()
-      this.sources = this.sources.filter((item) => item !== rec)
-    }
-  }
+  return p;
 }
 
-export class MixerEngine {
-  context!: AudioContext
-  input!: GainNode
-  outputMode: 'element' | 'destination' | 'none' = 'none'
-  onTimerDone: (() => void) | null = null
-  onTimerFade: (() => void) | null = null
-  private master!: GainNode
-  private fade!: GainNode
-  private compressor!: DynamicsCompressorNode
-  private stream!: MediaStreamAudioDestinationNode
-  private element: HTMLAudioElement | null = null
-  private voices = new Map<string, Voice>()
-  private cache = new Map<string, Promise<AudioBuffer>>()
-  private built = false
-  private masterValue = 0.8
-  private wantRunning = false
-  private queue = new Set<Voice>()
-  private kicking = false
-  private until: number | null = null
-  private timerArmed = false
-  private fallback = 0
-  private worklet: AudioWorkletNode | null = null
-  private pump = 0
-  private bound = false
-  private previewSrc: AudioBufferSourceNode | null = null
-
-  async unlock(): Promise<void> {
-    if (!this.built) this.build()
-    const pending: Promise<unknown>[] = []
-    if (this.context.state !== 'running') pending.push(this.context.resume())
-    if (this.element && this.element.paused && this.outputMode !== 'destination') {
-      pending.push(
-        this.element.play().catch(() => {
-          this.useDestination()
-        }),
-      )
-    }
-    await Promise.all(pending)
-    if (this.outputMode === 'none') this.outputMode = 'element'
-    this.bindSession()
-    void this.attachWorklet()
-    this.ensurePump()
-  }
-
-  nudge(): void {
-    if (!this.built || !this.wantRunning) return
-    if (this.context.state === 'suspended') void this.context.resume()
-    if (this.element?.paused && this.outputMode === 'element') {
-      void this.element.play().catch(() => undefined)
+/**
+ * Build a loop-ready copy of `src`: the tail is equal-power crossfaded into the
+ * head so the wrap point is continuous. Output is `xf` samples shorter.
+ */
+function makeSeamless(ctx: BaseAudioContext, src: AudioBuffer): AudioBuffer {
+  const len = src.length;
+  const xf = Math.min(Math.floor(src.sampleRate * 1.5), Math.floor(len * 0.12));
+  if (xf < 64) return src;
+  const outLen = len - xf;
+  const out = ctx.createBuffer(src.numberOfChannels, outLen, src.sampleRate);
+  for (let c = 0; c < src.numberOfChannels; c++) {
+    const a = src.getChannelData(c);
+    const o = out.getChannelData(c);
+    // Body: src[xf .. len-xf)
+    o.set(a.subarray(xf, len - xf), 0);
+    // Seam: last xf samples blend src tail (fading out) with src head (fading in).
+    const base = outLen - xf;
+    for (let k = 0; k < xf; k++) {
+      const t = k / xf;
+      const fadeIn = Math.sin((t * Math.PI) / 2);
+      const fadeOut = Math.cos((t * Math.PI) / 2);
+      o[base + k] = a[len - xf + k] * fadeOut + a[k] * fadeIn;
     }
   }
+  return out;
+}
 
-  setMaster(value: number): void {
-    this.masterValue = value
-    if (!this.built) return
-    const now = this.context.currentTime
-    this.master.gain.cancelScheduledValues(now)
-    this.master.gain.setTargetAtTime(value, now, 0.03)
+type Listener = () => void;
+
+class AudioEngine {
+  ctx: AudioContext | null = null;
+  private master!: GainNode;
+  private balance!: GainNode;
+  private fade!: GainNode;
+  private limiter!: DynamicsCompressorNode;
+  private streamDest: MediaStreamAudioDestinationNode | null = null;
+  private outEl: HTMLAudioElement | null = null;
+  private outputMode: OutputMode = 'direct';
+
+  private layers = new Map<string, LayerRuntime>();
+  private raw = new Map<string, Promise<AudioBuffer>>();
+  private looped = new Map<string, Promise<AudioBuffer>>();
+  private autoGain = new Map<string, number>();
+
+  private previewSrc: AudioBufferSourceNode | null = null;
+  private previewGain: GainNode | null = null;
+
+  private _playing = false;
+  private listeners = new Set<Listener>();
+  private loadingIds = new Set<string>();
+
+  get playing() {
+    return this._playing;
   }
 
-  async playLayer(layer: EngineLayer): Promise<void> {
-    if (!this.built) await this.unlock()
-    const voice = this.ensureVoice(layer.id)
-    voice.kind = layer.kind
-    voice.profile = layer.profile
-    voice.frequency = layer.frequency
-    const gen = voice.bumpWant()
-    await voice.load(layer.assets)
-    if (!voice.stillWanted(gen)) return
-    if (!voice.playing) voice.start(layer.volume)
-    else voice.setVolume(layer.volume)
-    this.wantRunning = true
-    this.extend(voice)
+  get loading(): ReadonlySet<string> {
+    return this.loadingIds;
   }
 
-  stopLayer(id: string): void {
-    const voice = this.voices.get(id)
-    if (!voice) return
-    voice.cancelWant()
-    voice.stop()
-    this.queue.delete(voice)
-    this.wantRunning = [...this.voices.values()].some((item) => item.playing && item.id !== '__preview')
+  subscribe(fn: Listener) {
+    this.listeners.add(fn);
+    return () => this.listeners.delete(fn);
   }
 
-  setLayerVolume(id: string, volume: number): void {
-    this.voices.get(id)?.setVolume(volume)
+  private emit() {
+    this.listeners.forEach((l) => l());
   }
 
-  setLayerFrequency(id: string, frequency: number): void {
-    const voice = this.voices.get(id)
-    if (!voice) return
-    voice.retune(frequency)
-    if (voice.playing) this.extend(voice)
-  }
-
-  stopAll(): void {
-    this.wantRunning = false
-    for (const voice of this.voices.values()) {
-      if (voice.playing) voice.stop()
-    }
-    this.queue.clear()
-  }
-
-  levels(): Record<string, number> {
-    const out: Record<string, number> = {}
-    for (const [id, voice] of this.voices) {
-      if (id.startsWith('__')) continue
-      out[id] = voice.level()
-    }
-    return out
-  }
-
-  armTimer(seconds: number): void {
-    if (!this.built) return
-    this.disarmTimer(false)
-    const now = this.context.currentTime
-    const end = now + seconds
-    this.until = end
-    this.timerArmed = true
-    this.fade.gain.cancelScheduledValues(now)
-    this.fade.gain.setValueAtTime(1, now)
-    if (seconds > 12) this.fade.gain.setValueAtTime(1, end - 12)
-    this.fade.gain.linearRampToValueAtTime(0.0001, end)
-    this.worklet?.port.postMessage({ type: 'arm', seconds })
-    this.fallback = window.setTimeout(() => this.completeTimer(), seconds * 1000 + 300)
-    for (const voice of this.voices.values()) {
-      if (voice.playing) this.extend(voice)
-    }
-  }
-
-  disarmTimer(resetGain = true): void {
-    this.timerArmed = false
-    this.until = null
-    if (this.fallback) window.clearTimeout(this.fallback)
-    this.fallback = 0
-    this.worklet?.port.postMessage({ type: 'cancel' })
-    if (resetGain && this.built) {
-      const now = this.context.currentTime
-      this.fade.gain.cancelScheduledValues(now)
-      this.fade.gain.setValueAtTime(this.fade.gain.value, now)
-      this.fade.gain.linearRampToValueAtTime(1, now + 0.15)
-    }
-  }
-
-  setSession(title: string, playing: boolean): void {
-    if (!('mediaSession' in navigator)) return
-    const base = import.meta.env.BASE_URL
-    const origin = location.origin
-    try {
-      navigator.mediaSession.metadata = new MediaMetadata({
-        title: title || 'Sleepy',
-        artist: 'Sleepy',
-        album: 'Wind-down',
-        artwork: [
-          { src: `${origin}${base}icons/icon-192.png`, sizes: '192x192', type: 'image/png' },
-          { src: `${origin}${base}icons/icon-512.png`, sizes: '512x512', type: 'image/png' },
-        ],
-      })
-      navigator.mediaSession.playbackState = playing ? 'playing' : 'paused'
-    } catch {
-      /* metadata is optional */
-    }
-  }
-
-  async decodeBlob(blob: Blob): Promise<AudioBuffer> {
-    await this.unlock()
-    const raw = await blob.arrayBuffer()
-    return this.context.decodeAudioData(raw.slice(0))
-  }
-
-  async previewShot(blob: Blob, gain: number): Promise<void> {
-    await this.unlock()
-    this.stopPreview()
-    const buffer = await this.decodeBlob(blob)
-    const now = this.context.currentTime + 0.05
-    const src = this.context.createBufferSource()
-    src.buffer = buffer
-    const env = this.context.createGain()
-    env.gain.setValueAtTime(gain, now)
-    src.connect(env)
-    env.connect(this.input)
-    src.start(now)
-    this.previewSrc = src
-    src.onended = () => {
-      env.disconnect()
-      if (this.previewSrc === src) this.previewSrc = null
-    }
-  }
-
-  stopPreview(): void {
-    this.stopLayer('__preview')
-    if (this.previewSrc) {
+  /** Create the context lazily; must first be called from a user gesture on iOS. */
+  ensure(): AudioContext {
+    if (this.ctx) return this.ctx;
+    // iOS 16.4+: play through the silent switch, like a media app.
+    const nav = navigator as Navigator & { audioSession?: { type: string } };
+    if (nav.audioSession) {
       try {
-        this.previewSrc.stop()
+        nav.audioSession.type = 'playback';
+      } catch {
+        /* older Safari */
+      }
+    }
+    const ctx = new AudioContext({ latencyHint: 'playback' });
+    this.ctx = ctx;
+    this.master = ctx.createGain();
+    this.balance = ctx.createGain();
+    this.fade = ctx.createGain();
+    this.fade.gain.value = 0;
+    this.limiter = ctx.createDynamicsCompressor();
+    // A soft safety limiter so stacked layers never clip.
+    this.limiter.threshold.value = -6;
+    this.limiter.knee.value = 6;
+    this.limiter.ratio.value = 12;
+    this.limiter.attack.value = 0.003;
+    this.limiter.release.value = 0.25;
+    this.master.connect(this.balance).connect(this.fade).connect(this.limiter);
+    this.connectOutput();
+
+    ctx.addEventListener('statechange', () => {
+      // iOS may interrupt the context (a call, Siri). Reflect it honestly.
+      if (ctx.state !== 'running' && this._playing && document.visibilityState === 'visible') {
+        ctx.resume().catch(() => {});
+      }
+    });
+    return ctx;
+  }
+
+  /** On iOS, routing through an <audio> element lets audio continue behind the lock screen. */
+  setOutputMode(mode: OutputMode) {
+    if (mode === this.outputMode) return;
+    this.outputMode = mode;
+    if (this.ctx) {
+      this.limiter.disconnect();
+      this.connectOutput();
+      if (this._playing) this.startOutputElement();
+    }
+  }
+
+  private connectOutput() {
+    const ctx = this.ctx!;
+    if (this.outputMode === 'element' && 'createMediaStreamDestination' in ctx) {
+      if (!this.streamDest) this.streamDest = ctx.createMediaStreamDestination();
+      this.limiter.connect(this.streamDest);
+      if (!this.outEl) {
+        this.outEl = new Audio();
+        this.outEl.setAttribute('playsinline', '');
+        this.outEl.srcObject = this.streamDest.stream;
+      }
+    } else {
+      this.limiter.connect(ctx.destination);
+      this.outEl?.pause();
+    }
+  }
+
+  private startOutputElement() {
+    if (this.outputMode !== 'element' || !this.outEl) return;
+    this.outEl.play().catch(() => {
+      // The element route was refused: fall back so the user still hears the mix.
+      this.outputMode = 'direct';
+      this.limiter.disconnect();
+      this.connectOutput();
+    });
+  }
+
+  // ---------- Buffers ----------
+
+  private loadRaw(url: string): Promise<AudioBuffer> {
+    let p = this.raw.get(url);
+    if (!p) {
+      const ctx = this.ensure();
+      p = fetch(url)
+        .then((r) => {
+          if (!r.ok) throw new Error(`Couldn't load sound (${r.status})`);
+          return r.arrayBuffer();
+        })
+        .then((ab) => ctx.decodeAudioData(ab));
+      p.catch(() => this.raw.delete(url));
+      this.raw.set(url, p);
+    }
+    return p;
+  }
+
+  private loadLoop(url: string): Promise<AudioBuffer> {
+    let p = this.looped.get(url);
+    if (!p) {
+      p = this.loadRaw(url).then((b) => makeSeamless(this.ctx!, b));
+      p.catch(() => this.looped.delete(url));
+      this.looped.set(url, p);
+    }
+    return p;
+  }
+
+  /** Level for a file: catalog trim, or (custom sounds) an RMS-based normalisation. */
+  private fileGain(def: LayerDef, index: number, buffer: AudioBuffer): number {
+    const f = def.files[index];
+    if (!def.custom && Number.isFinite(f.gainDb)) return dbToGain(f.gainDb);
+    const cached = this.autoGain.get(f.url);
+    if (cached !== undefined) return cached;
+    const target = def.kind === 'loop' ? dbToGain(-24) : dbToGain(-27);
+    const r = Math.max(1e-5, rms(buffer));
+    const p = Math.max(1e-5, peak(buffer));
+    const g = Math.min(target / r, dbToGain(-1) / p, dbToGain(30));
+    this.autoGain.set(f.url, g);
+    return g;
+  }
+
+  preload(defs: LayerDef[]) {
+    for (const d of defs) {
+      for (const f of d.files) {
+        (d.kind === 'loop' ? this.loadLoop(f.url) : this.loadRaw(f.url)).catch(() => {});
+      }
+    }
+  }
+
+  // ---------- Layers ----------
+
+  private runtime(def: LayerDef): LayerRuntime {
+    let rt = this.layers.get(def.id);
+    if (!rt) {
+      const ctx = this.ensure();
+      const gain = ctx.createGain();
+      gain.gain.value = 0;
+      const analyser = ctx.createAnalyser();
+      analyser.fftSize = 512;
+      analyser.smoothingTimeConstant = 0.6;
+      gain.connect(analyser);
+      analyser.connect(this.master);
+      rt = {
+        def,
+        params: { on: false, volume: def.defaultVolume, frequency: def.defaultFrequency ?? 0.3 },
+        gain,
+        analyser,
+        levelBuf: new Float32Array(analyser.fftSize),
+        epoch: 0,
+        loading: false,
+      };
+      this.layers.set(def.id, rt);
+    }
+    rt.def = def;
+    return rt;
+  }
+
+  /** Idempotently bring a layer to the given parameters. */
+  sync(def: LayerDef, params: LayerParams) {
+    if (!this.ctx && !params.on) return;
+    const rt = this.runtime(def);
+    const prev = rt.params;
+    rt.params = { ...params };
+    const now = this.ctx!.currentTime;
+
+    // Volume changes glide briefly so slider drags never zipper.
+    rt.gain.gain.cancelScheduledValues(now);
+    rt.gain.gain.setTargetAtTime(params.on ? sliderToGain(params.volume) : 0, now, params.on !== prev.on ? 0.35 : 0.05);
+
+    if (params.on && !prev.on) this.startLayer(rt);
+    else if (!params.on && prev.on) this.stopLayer(rt);
+    else if (params.on && def.kind === 'oneshot' && params.frequency !== prev.frequency) {
+      // Re-plan the next visit at the new rate.
+      this.scheduleNext(rt, false);
+    }
+  }
+
+  private setLoading(id: string, on: boolean) {
+    if (on) this.loadingIds.add(id);
+    else this.loadingIds.delete(id);
+    this.emit();
+  }
+
+  private async startLayer(rt: LayerRuntime) {
+    const epoch = ++rt.epoch;
+    const { def } = rt;
+    if (def.kind === 'loop') {
+      this.setLoading(def.id, true);
+      try {
+        const buffer = await this.loadLoop(def.files[0].url);
+        if (epoch !== rt.epoch || !rt.params.on) return;
+        const ctx = this.ctx!;
+        const src = ctx.createBufferSource();
+        src.buffer = buffer;
+        src.loop = true;
+        const g = ctx.createGain();
+        const target = this.fileGain(def, 0, buffer);
+        g.gain.setValueAtTime(0, ctx.currentTime);
+        g.gain.linearRampToValueAtTime(target, ctx.currentTime + FADE_IN);
+        src.connect(g).connect(rt.gain);
+        // Start at a random point so two sessions never sound identical.
+        src.start(ctx.currentTime, Math.random() * buffer.duration);
+        rt.loopSource = src;
+        rt.loopGain = g;
+      } catch (e) {
+        console.error(e);
+        this.onError?.(def, e);
+      } finally {
+        this.setLoading(def.id, false);
+      }
+    } else {
+      // Warm the buffers, then plan the first visit soon so the layer is audibly "on".
+      def.files.forEach((f) => this.loadRaw(f.url).catch(() => {}));
+      this.scheduleNext(rt, true);
+    }
+  }
+
+  private stopLayer(rt: LayerRuntime) {
+    rt.epoch++;
+    if (rt.timer) {
+      clearTimeout(rt.timer);
+      rt.timer = undefined;
+    }
+    const src = rt.loopSource;
+    const g = rt.loopGain;
+    if (src && g && this.ctx) {
+      const t = this.ctx.currentTime;
+      g.gain.cancelScheduledValues(t);
+      g.gain.setValueAtTime(g.gain.value, t);
+      g.gain.linearRampToValueAtTime(0, t + FADE_OUT);
+      src.stop(t + FADE_OUT + 0.05);
+      src.onended = () => g.disconnect();
+    }
+    rt.loopSource = undefined;
+    rt.loopGain = undefined;
+  }
+
+  private scheduleNext(rt: LayerRuntime, first: boolean) {
+    if (rt.timer) clearTimeout(rt.timer);
+    const mean = frequencyToMeanInterval(rt.params.frequency);
+    // First visit arrives sooner; later ones jitter between 0.45x and 1.55x the mean.
+    const wait = first ? 1.5 + Math.random() * Math.min(12, mean * 0.4) : mean * (0.45 + Math.random() * 1.1);
+    const epoch = rt.epoch;
+    rt.timer = window.setTimeout(() => {
+      if (epoch !== rt.epoch || !rt.params.on) return;
+      if (this._playing && this.ctx?.state === 'running') this.fireOneShot(rt).catch(() => {});
+      this.scheduleNext(rt, false);
+    }, wait * 1000);
+  }
+
+  private async fireOneShot(rt: LayerRuntime) {
+    const { def } = rt;
+    const n = def.files.length;
+    let idx = Math.floor(Math.random() * n);
+    if (n > 1 && idx === rt.lastVariant) idx = (idx + 1) % n;
+    rt.lastVariant = idx;
+    const buffer = await this.loadRaw(def.files[idx].url);
+    const ctx = this.ctx!;
+    const src = ctx.createBufferSource();
+    src.buffer = buffer;
+    src.playbackRate.value = 0.97 + Math.random() * 0.06;
+    const g = ctx.createGain();
+    // ±~3.5 dB of natural variation, never louder than the trimmed level.
+    g.gain.value = this.fileGain(def, idx, buffer) * (0.67 + Math.random() * 0.33);
+    const pan = ctx.createStereoPanner();
+    const spread = def.spread ?? 0.7;
+    pan.pan.value = (Math.random() * 2 - 1) * spread;
+    src.connect(g).connect(pan).connect(rt.gain);
+    src.start();
+    src.onended = () => {
+      src.disconnect();
+      g.disconnect();
+      pan.disconnect();
+    };
+  }
+
+  /** Fire a one-shot right now (the "preview" tap on a visitor tile). */
+  async audition(def: LayerDef) {
+    const rt = this.runtime(def);
+    await this.fireOneShot(rt);
+  }
+
+  /** RMS level 0..1 of a layer's output, for the living glow. */
+  level(id: string): number {
+    const rt = this.layers.get(id);
+    if (!rt || !this._playing) return 0;
+    rt.analyser.getFloatTimeDomainData(rt.levelBuf as Float32Array<ArrayBuffer>);
+    let sum = 0;
+    const b = rt.levelBuf;
+    for (let i = 0; i < b.length; i += 2) sum += b[i] * b[i];
+    return Math.sqrt(sum / (b.length / 2));
+  }
+
+  remove(id: string) {
+    const rt = this.layers.get(id);
+    if (!rt) return;
+    this.stopLayer(rt);
+    rt.gain.disconnect();
+    rt.analyser.disconnect();
+    this.layers.delete(id);
+  }
+
+  // ---------- Transport ----------
+
+  async play() {
+    const ctx = this.ensure();
+    this._playing = true;
+    // Both calls must happen synchronously inside the user's tap on iOS.
+    this.startOutputElement();
+    const resumed = ctx.state !== 'running' ? ctx.resume() : Promise.resolve();
+    await resumed;
+    const t = ctx.currentTime;
+    this.fade.gain.cancelScheduledValues(t);
+    this.fade.gain.setValueAtTime(this.fade.gain.value, t);
+    this.fade.gain.linearRampToValueAtTime(1, t + 0.6);
+    this.emit();
+  }
+
+  async pause() {
+    if (!this.ctx) return;
+    this._playing = false;
+    this.emit();
+    const t = this.ctx.currentTime;
+    this.fade.gain.cancelScheduledValues(t);
+    this.fade.gain.setValueAtTime(this.fade.gain.value, t);
+    this.fade.gain.linearRampToValueAtTime(0, t + 0.35);
+    await new Promise((r) => setTimeout(r, 400));
+    if (!this._playing) {
+      this.outEl?.pause();
+      await this.ctx.suspend();
+    }
+  }
+
+  /** Sleep-timer fade: glide the whole mix to silence over `seconds`. */
+  fadeOut(seconds: number) {
+    if (!this.ctx) return;
+    const t = this.ctx.currentTime;
+    const g = this.fade.gain;
+    g.cancelScheduledValues(t);
+    g.setValueAtTime(g.value, t);
+    // An exponential-ish curve sounds evener to the ear than a linear ramp.
+    g.setTargetAtTime(0, t, seconds / 4);
+  }
+
+  /** Undo an in-progress fade (timer cancelled or extended). */
+  restoreLevel() {
+    if (!this.ctx || !this._playing) return;
+    const t = this.ctx.currentTime;
+    const g = this.fade.gain;
+    g.cancelScheduledValues(t);
+    g.setValueAtTime(g.value, t);
+    g.linearRampToValueAtTime(1, t + 1.5);
+  }
+
+  setMaster(v: number) {
+    if (!this.ctx) return;
+    this.master.gain.setTargetAtTime(sliderToGain(v), this.ctx.currentTime, 0.05);
+  }
+
+  /** Mix level under a video (0..1 multiplier). */
+  setBalance(v: number) {
+    if (!this.ctx) return;
+    this.balance.gain.setTargetAtTime(v, this.ctx.currentTime, 0.08);
+  }
+
+  // ---------- Preview (Create a sound) ----------
+
+  async decode(data: ArrayBuffer): Promise<AudioBuffer> {
+    const ctx = this.ensure();
+    return ctx.decodeAudioData(data.slice(0));
+  }
+
+  async preview(buffer: AudioBuffer, loop: boolean, onEnd?: () => void) {
+    const ctx = this.ensure();
+    if (ctx.state !== 'running') await ctx.resume();
+    this.stopPreview();
+    const src = ctx.createBufferSource();
+    src.buffer = loop ? makeSeamless(ctx, buffer) : buffer;
+    src.loop = loop;
+    const g = ctx.createGain();
+    const r = Math.max(1e-5, rms(buffer));
+    g.gain.value = Math.min(dbToGain(-24) / r, dbToGain(-1) / Math.max(1e-5, peak(buffer)), dbToGain(30));
+    // Preview bypasses the pause fade so it is audible even when the mix is stopped.
+    src.connect(g).connect(this.limiter);
+    src.start();
+    src.onended = () => {
+      if (this.previewSrc === src) {
+        this.previewSrc = null;
+        onEnd?.();
+      }
+    };
+    this.previewSrc = src;
+    this.previewGain = g;
+    this.startOutputElement();
+  }
+
+  stopPreview() {
+    if (this.previewSrc) {
+      const s = this.previewSrc;
+      this.previewSrc = null;
+      try {
+        s.stop();
       } catch {
         /* already stopped */
       }
-      this.previewSrc = null
+      this.previewGain?.disconnect();
     }
   }
 
-  decode(asset: EngineAsset): Promise<AudioBuffer> {
-    const cached = this.cache.get(asset.key)
-    if (cached) return cached
-    const pending = (async () => {
-      const raw = await asset.load()
-      return this.context.decodeAudioData(raw.slice(0))
-    })()
-    this.cache.set(asset.key, pending)
-    pending.catch(() => this.cache.delete(asset.key))
-    return pending
-  }
-
-  private build(): void {
-    this.context = new (contextCtor())({ latencyHint: 'playback' })
-    const session = navigator.audioSession
-    if (session) {
-      try {
-        session.type = 'playback'
-      } catch {
-        /* older browsers */
-      }
-    }
-    this.master = this.context.createGain()
-    this.master.gain.value = this.masterValue
-    this.fade = this.context.createGain()
-    this.compressor = this.context.createDynamicsCompressor()
-    this.compressor.threshold.value = -16
-    this.compressor.knee.value = 18
-    this.compressor.ratio.value = 3.5
-    this.compressor.attack.value = 0.008
-    this.compressor.release.value = 0.28
-    this.stream = this.context.createMediaStreamDestination()
-    this.master.connect(this.fade)
-    this.fade.connect(this.compressor)
-    this.compressor.connect(this.stream)
-    this.input = this.master
-    this.element = document.createElement('audio')
-    this.element.setAttribute('playsinline', 'true')
-    this.element.preload = 'auto'
-    this.element.style.cssText =
-      'position:fixed;width:1px;height:1px;opacity:0;pointer-events:none;bottom:0;left:0'
-    document.body.appendChild(this.element)
-    this.element.srcObject = this.stream.stream
-    this.element.addEventListener('pause', () => this.nudge())
-    this.context.onstatechange = () => this.nudge()
-    this.built = true
-  }
-
-  private useDestination(): void {
-    if (this.outputMode === 'destination') return
-    this.compressor.connect(this.context.destination)
-    this.outputMode = 'destination'
-  }
-
-  private ensureVoice(id: string): Voice {
-    let voice = this.voices.get(id)
-    if (!voice) {
-      voice = new Voice(id, this)
-      this.voices.set(id, voice)
-    }
-    return voice
-  }
-
-  private extend(voice: Voice): void {
-    if (!voice.playing) return
-    const now = this.context.currentTime
-    const cap = this.until != null ? this.until + 1 : now + HORIZON
-    if (voice.cursor >= cap - 0.5) return
-    voice.scheduleUntil(Math.min(cap, now + 45))
-    voice.pendingTarget = cap
-    if (voice.cursor < cap - 0.5) {
-      this.queue.add(voice)
-      this.kick()
-    }
-  }
-
-  private kick(): void {
-    if (this.kicking) return
-    this.kicking = true
-    const step = () => {
-      const voice = this.queue.values().next().value as Voice | undefined
-      if (!voice) {
-        this.kicking = false
-        return
-      }
-      if (!voice.playing || voice.cursor >= voice.pendingTarget - 0.5) {
-        this.queue.delete(voice)
-        window.setTimeout(step, 0)
-        return
-      }
-      voice.scheduleUntil(Math.min(voice.pendingTarget, voice.cursor + 300))
-      if (voice.cursor >= voice.pendingTarget - 0.5) this.queue.delete(voice)
-      window.setTimeout(step, 16)
-    }
-    window.setTimeout(step, 0)
-  }
-
-  private ensurePump(): void {
-    if (this.pump) return
-    this.pump = window.setInterval(() => {
-      if (!this.wantRunning) return
-      for (const voice of this.voices.values()) {
-        if (voice.playing) this.extend(voice)
-      }
-    }, 12000)
-    document.addEventListener('visibilitychange', () => {
-      if (document.hidden && this.wantRunning) {
-        for (const voice of this.voices.values()) {
-          if (voice.playing) this.extend(voice)
-        }
-      }
-      this.nudge()
-    })
-  }
-
-  private async attachWorklet(): Promise<void> {
-    if (this.worklet || !this.built) return
-    try {
-      await this.context.audioWorklet.addModule(`${import.meta.env.BASE_URL}timer-worklet.js`)
-      this.worklet = new AudioWorkletNode(this.context, 'sleepy-timer')
-      this.worklet.port.onmessage = (event) => {
-        if (event.data?.type === 'fade') this.onTimerFade?.()
-        if (event.data?.type === 'done') this.completeTimer()
-      }
-      // Keep the node alive in the graph without passing audio through.
-      const mute = this.context.createGain()
-      mute.gain.value = 0
-      this.worklet.connect(mute)
-      mute.connect(this.context.destination)
-    } catch {
-      this.worklet = null
-    }
-  }
-
-  private completeTimer(): void {
-    if (!this.timerArmed) return
-    this.timerArmed = false
-    this.until = null
-    if (this.fallback) window.clearTimeout(this.fallback)
-    this.fallback = 0
-    this.stopAll()
-    if (this.built) {
-      const now = this.context.currentTime
-      this.fade.gain.cancelScheduledValues(now)
-      this.fade.gain.setValueAtTime(0.0001, now)
-      window.setTimeout(() => {
-        if (!this.built) return
-        const time = this.context.currentTime
-        this.fade.gain.cancelScheduledValues(time)
-        this.fade.gain.setValueAtTime(1, time)
-      }, 260)
-    }
-    this.onTimerDone?.()
-  }
-
-  private bindSession(): void {
-    if (this.bound || !('mediaSession' in navigator)) return
-    this.bound = true
-    const unused = ['seekbackward', 'seekforward', 'seekto', 'previoustrack', 'nexttrack'] as const
-    for (const action of unused) {
-      try {
-        navigator.mediaSession.setActionHandler(action, null)
-      } catch {
-        /* unsupported */
-      }
-    }
-    try {
-      navigator.mediaSession.setActionHandler('play', () => this.onSessionPlay?.())
-      navigator.mediaSession.setActionHandler('pause', () => this.onSessionPause?.())
-      navigator.mediaSession.setActionHandler('stop', () => this.onSessionPause?.())
-    } catch {
-      /* ignore */
-    }
-  }
-
-  onSessionPlay: (() => void) | null = null
-  onSessionPause: (() => void) | null = null
+  onError?: (def: LayerDef, err: unknown) => void;
 }
 
-export const engine = new MixerEngine()
+export const engine = new AudioEngine();
+
+export function isIOS(): boolean {
+  return (
+    /iP(hone|ad|od)/.test(navigator.userAgent) ||
+    (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1)
+  );
+}

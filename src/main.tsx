@@ -1,16 +1,18 @@
-import { StrictMode } from 'react'
-import { createRoot } from 'react-dom/client'
-import { registerSW } from 'virtual:pwa-register'
-import { App } from './App'
-import './styles.css'
+import '@fontsource-variable/bricolage-grotesque/wght.css';
+import { StrictMode } from 'react';
+import { createRoot } from 'react-dom/client';
+import { App } from './App';
+import './styles/app.css';
 
-registerSW({ immediate: true })
+createRoot(document.getElementById('root')!).render(
+  <StrictMode>
+    <App />
+  </StrictMode>,
+);
 
-const root = document.getElementById('root')
-if (root) {
-  createRoot(root).render(
-    <StrictMode>
-      <App />
-    </StrictMode>,
-  )
+// Debug handle for automated checks: only with ?debug in the URL.
+if (new URLSearchParams(location.search).has('debug')) {
+  Promise.all([import('./audio/engine'), import('./state/store')]).then(([e, s]) => {
+    (window as unknown as Record<string, unknown>).__sleepy = { engine: e.engine, useApp: s.useApp };
+  });
 }

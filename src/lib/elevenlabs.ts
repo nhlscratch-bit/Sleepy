@@ -1,77 +1,100 @@
-export type SoundKind = 'loop' | 'oneshot'
+/**
+ * ElevenLabs text-to-sound-effects client. Runs entirely in the browser with the
+ * user's own key, which lives only in this device's IndexedDB.
+ *
+ * POST https://api.elevenlabs.io/v1/sound-generation
+ *   header  xi-api-key
+ *   body    { text, duration_seconds (0.5–30), prompt_influence (0–1), loop, model_id }
+ *   returns audio/mpeg bytes
+ */
 
-export type SoundRequest = {
-  text: string
-  kind: SoundKind
-  durationSeconds: number
-  promptInfluence: number
-}
+const API = 'https://api.elevenlabs.io/v1';
+export const SFX_MODEL = 'eleven_text_to_sound_v2';
+export const MIN_DURATION = 0.5;
+export const MAX_DURATION = 30;
 
-export function soundGenerationBody(input: SoundRequest) {
-  const duration = Math.min(30, Math.max(0.5, input.durationSeconds))
-  const influence = Math.min(1, Math.max(0, input.promptInfluence))
-  return {
-    text: input.text.trim(),
-    loop: input.kind === 'loop',
-    duration_seconds: Math.round(duration * 10) / 10,
-    prompt_influence: Math.round(influence * 100) / 100,
-    model_id: 'eleven_text_to_sound_v2' as const,
+export type SfxErrorKind = 'bad-key' | 'quota' | 'invalid' | 'rate' | 'network' | 'server' | 'aborted';
+
+export class SfxError extends Error {
+  constructor(public kind: SfxErrorKind, message: string) {
+    super(message);
   }
 }
 
-export function elevenLabsErrorMessage(status: number, body: string): string {
-  let message = ''
+export interface SfxRequest {
+  text: string;
+  durationSeconds: number;
+  loop: boolean;
+  promptInfluence: number;
+}
+
+async function readDetail(res: Response): Promise<{ status?: string; message?: string }> {
   try {
-    const json = JSON.parse(body) as { detail?: unknown; message?: unknown }
-    const detail = json.detail
-    if (typeof detail === 'string') message = detail
-    else if (detail && typeof detail === 'object' && 'message' in detail) {
-      const nested = (detail as { message?: unknown }).message
-      if (typeof nested === 'string') message = nested
-    } else if (typeof json.message === 'string') message = json.message
+    const body = await res.json();
+    const d = body?.detail;
+    if (typeof d === 'string') return { message: d };
+    if (Array.isArray(d)) return { message: d.map((x) => x?.msg).filter(Boolean).join('; ') };
+    if (d && typeof d === 'object') return { status: d.status, message: d.message };
   } catch {
-    message = ''
+    /* not JSON */
   }
-  if (status === 401 || /invalid api key|unauthorized/i.test(message)) {
-    return "ElevenLabs didn't accept that key. Check it in Settings and try again."
-  }
-  if (status === 429) return 'ElevenLabs is rate-limiting this key. Wait a moment and try again.'
-  if (status === 422) {
-    return message || 'ElevenLabs could not use that description. Try a shorter one.'
-  }
-  if (message) return message
-  return `ElevenLabs returned an error (${status}). Try again.`
+  return {};
 }
 
-export async function requestSound(key: string, input: SoundRequest, signal: AbortSignal) {
-  const body = soundGenerationBody(input)
-  let response: Response
+function toError(res: Response, detail: { status?: string; message?: string }): SfxError {
+  const status = (detail.status ?? '').toLowerCase();
+  if (status.includes('quota') || status.includes('credits') || res.status === 402) {
+    return new SfxError('quota', 'Your ElevenLabs account is out of credits for this. Top up or try a shorter sound.');
+  }
+  if (res.status === 401 || res.status === 403 || status.includes('api_key')) {
+    return new SfxError('bad-key', 'ElevenLabs didn’t accept that API key. Check it in Settings.');
+  }
+  if (res.status === 422 || res.status === 400) {
+    return new SfxError('invalid', detail.message || 'ElevenLabs couldn’t use that description. Try rewording it.');
+  }
+  if (res.status === 429) {
+    return new SfxError('rate', 'ElevenLabs is busy right now. Wait a few seconds and try again.');
+  }
+  return new SfxError('server', `ElevenLabs had a problem (${res.status}). Try again in a moment.`);
+}
+
+export async function generateSound(key: string, req: SfxRequest, signal?: AbortSignal): Promise<ArrayBuffer> {
+  let res: Response;
   try {
-    response = await fetch(
-      'https://api.elevenlabs.io/v1/sound-generation?output_format=mp3_44100_128',
-      {
-        method: 'POST',
-        signal,
-        headers: {
-          'content-type': 'application/json',
-          accept: 'audio/mpeg',
-          'xi-api-key': key,
-        },
-        body: JSON.stringify(body),
-      },
-    )
-  } catch (error) {
-    if (error instanceof DOMException && error.name === 'AbortError') throw error
-    throw new Error('Could not reach ElevenLabs. Check your connection and try again.')
+    res = await fetch(`${API}/sound-generation?output_format=mp3_44100_128`, {
+      method: 'POST',
+      signal,
+      headers: { 'xi-api-key': key, 'Content-Type': 'application/json', Accept: 'audio/mpeg' },
+      body: JSON.stringify({
+        text: req.text,
+        duration_seconds: Math.min(MAX_DURATION, Math.max(MIN_DURATION, req.durationSeconds)),
+        prompt_influence: req.promptInfluence,
+        loop: req.loop,
+        model_id: SFX_MODEL,
+      }),
+    });
+  } catch (e) {
+    if ((e as Error).name === 'AbortError') throw new SfxError('aborted', 'Cancelled.');
+    throw new SfxError('network', 'Couldn’t reach ElevenLabs. Check your connection and try again.');
   }
-  if (!response.ok) {
-    const text = await response.text()
-    throw new Error(elevenLabsErrorMessage(response.status, text))
+  if (!res.ok) throw toError(res, await readDetail(res));
+  const buf = await res.arrayBuffer();
+  if (buf.byteLength < 512) throw new SfxError('server', 'ElevenLabs returned an empty sound. Try again.');
+  return buf;
+}
+
+/** Cheap key check: reads the account's subscription. */
+export async function checkKey(key: string): Promise<{ ok: true; credits?: string } | { ok: false; error: SfxError }> {
+  try {
+    const res = await fetch(`${API}/user/subscription`, { headers: { 'xi-api-key': key } });
+    if (!res.ok) return { ok: false, error: toError(res, await readDetail(res)) };
+    const j = await res.json().catch(() => ({}));
+    const left =
+      typeof j.character_limit === 'number' && typeof j.character_count === 'number'
+        ? `${(j.character_limit - j.character_count).toLocaleString()} credits left`
+        : undefined;
+    return { ok: true, credits: left };
+  } catch {
+    return { ok: false, error: new SfxError('network', 'Couldn’t reach ElevenLabs. Check your connection.') };
   }
-  const type = response.headers.get('content-type') ?? ''
-  if (type.includes('json') || type.startsWith('text/')) {
-    const text = await response.text()
-    throw new Error(elevenLabsErrorMessage(response.status, text))
-  }
-  return response.blob()
 }

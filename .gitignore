@@ -1,9 +1,8 @@
 node_modules
 dist
-dev-dist
-.vite
 .DS_Store
-.env
-.env.*
 *.local
-.impeccable
+.env*
+.impeccable/review
+.impeccable/mocks
+*.tsbuildinfo

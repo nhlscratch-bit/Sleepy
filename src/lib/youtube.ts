@@ -1,101 +1,95 @@
-const ID = /^[\w-]{11}$/
-
+/** Extract an 11-character YouTube video id from any common link shape (or a bare id). */
 export function parseYouTubeId(input: string): string | null {
-  const raw = input.trim()
-  if (ID.test(raw)) return raw
+  const s = input.trim();
+  if (/^[\w-]{11}$/.test(s)) return s;
+  let url: URL;
   try {
-    const url = new URL(raw)
-    const host = url.hostname.replace(/^www\./, '')
-    if (host === 'youtu.be') {
-      const id = url.pathname.split('/').filter(Boolean)[0] ?? ''
-      return ID.test(id) ? id : null
-    }
-    if (host === 'youtube.com' || host === 'm.youtube.com' || host === 'music.youtube.com') {
-      const parts = url.pathname.split('/').filter(Boolean)
-      if (parts[0] === 'watch') {
-        const v = url.searchParams.get('v') ?? ''
-        return ID.test(v) ? v : null
-      }
-      if (parts[0] === 'shorts' || parts[0] === 'embed' || parts[0] === 'live' || parts[0] === 'v') {
-        const id = parts[1] ?? ''
-        return ID.test(id) ? id : null
-      }
-      const v = url.searchParams.get('v')
-      if (v && ID.test(v)) return v
-    }
+    url = new URL(s.startsWith('http') ? s : `https://${s}`);
   } catch {
-    return null
+    return null;
   }
-  return null
+  const host = url.hostname.replace(/^(www\.|m\.|music\.)/, '');
+  const ok = (id: string | null | undefined) => (id && /^[\w-]{11}$/.test(id) ? id : null);
+  if (host === 'youtu.be') return ok(url.pathname.slice(1, 12));
+  if (host === 'youtube.com' || host === 'youtube-nocookie.com') {
+    const v = url.searchParams.get('v');
+    if (v) return ok(v);
+    const m = url.pathname.match(/^\/(?:embed|shorts|live|v)\/([\w-]{11})/);
+    if (m) return ok(m[1]);
+  }
+  return null;
 }
 
-export function decodeEntities(value: string): string {
-  return value
-    .replace(/&#(\d+);/g, (_, code: string) => String.fromCharCode(Number(code)))
-    .replace(/&amp;/g, '&')
-    .replace(/&quot;/g, '"')
-    .replace(/&#39;|&apos;/g, "'")
-    .replace(/&lt;/g, '<')
-    .replace(/&gt;/g, '>')
+let apiPromise: Promise<typeof YT> | null = null;
+
+/** Load the IFrame Player API once. */
+export function loadYouTubeApi(): Promise<typeof YT> {
+  if (apiPromise) return apiPromise;
+  apiPromise = new Promise((resolve, reject) => {
+    if (window.YT?.Player) return resolve(window.YT);
+    const w = window as Window & { onYouTubeIframeAPIReady?: () => void };
+    const prev = w.onYouTubeIframeAPIReady;
+    w.onYouTubeIframeAPIReady = () => {
+      prev?.();
+      resolve(window.YT);
+    };
+    const tag = document.createElement('script');
+    tag.src = 'https://www.youtube.com/iframe_api';
+    tag.async = true;
+    tag.onerror = () => {
+      apiPromise = null;
+      reject(new Error('Couldn’t load the YouTube player. Check your connection.'));
+    };
+    document.head.appendChild(tag);
+  });
+  return apiPromise;
 }
 
-export type SearchHit = {
-  videoId: string
-  title: string
-  author: string
-  thumb: string
+export interface SearchResult {
+  id: string;
+  title: string;
+  channel: string;
+  thumb: string;
 }
 
-export function youtubeSearchUrl(key: string, query: string): string {
-  const url = new URL('https://www.googleapis.com/youtube/v3/search')
-  url.searchParams.set('part', 'snippet')
-  url.searchParams.set('type', 'video')
-  url.searchParams.set('maxResults', '8')
-  url.searchParams.set('safeSearch', 'moderate')
-  url.searchParams.set('q', query)
-  url.searchParams.set('key', key)
-  return url.toString()
+function decodeEntities(s: string) {
+  const t = document.createElement('textarea');
+  t.innerHTML = s;
+  return t.value;
 }
 
-export async function searchYouTube(key: string, query: string): Promise<SearchHit[]> {
-  let response: Response
+export class SearchError extends Error {
+  constructor(public kind: 'bad-key' | 'quota' | 'network' | 'server', message: string) {
+    super(message);
+  }
+}
+
+export async function searchYouTube(key: string, q: string, signal?: AbortSignal): Promise<SearchResult[]> {
+  const params = new URLSearchParams({ part: 'snippet', type: 'video', maxResults: '15', q, key, safeSearch: 'none' });
+  let res: Response;
   try {
-    response = await fetch(youtubeSearchUrl(key, query))
-  } catch {
-    throw new Error('Could not reach YouTube. Check your connection and try again.')
+    res = await fetch(`https://www.googleapis.com/youtube/v3/search?${params}`, { signal });
+  } catch (e) {
+    if ((e as Error).name === 'AbortError') throw e;
+    throw new SearchError('network', 'Couldn’t reach YouTube. Check your connection.');
   }
-  const json = (await response.json()) as {
-    items?: Array<{
-      id?: { videoId?: string }
-      snippet?: {
-        title?: string
-        channelTitle?: string
-        thumbnails?: { medium?: { url?: string }; default?: { url?: string } }
-      }
-    }>
-    error?: { message?: string }
+  if (!res.ok) {
+    const body = await res.json().catch(() => ({}));
+    const reason: string = body?.error?.errors?.[0]?.reason ?? '';
+    if (reason.includes('quota')) throw new SearchError('quota', 'Your YouTube API key is out of quota for today.');
+    if (res.status === 400 || res.status === 403)
+      throw new SearchError('bad-key', 'YouTube didn’t accept that API key. Check it in Settings.');
+    throw new SearchError('server', `YouTube search failed (${res.status}).`);
   }
-  if (!response.ok) {
-    const message = json.error?.message ?? 'YouTube search failed.'
-    if (/API key/i.test(message)) {
-      throw new Error("YouTube didn't accept that key. Check it in Settings.")
-    }
-    throw new Error(message)
-  }
-  return (json.items ?? [])
-    .map((item) => {
-      const videoId = item.id?.videoId ?? ''
-      if (!ID.test(videoId)) return null
-      const snippet = item.snippet
-      return {
-        videoId,
-        title: decodeEntities(snippet?.title || 'Untitled video'),
-        author: decodeEntities(snippet?.channelTitle || ''),
-        thumb:
-          snippet?.thumbnails?.medium?.url ||
-          snippet?.thumbnails?.default?.url ||
-          `https://i.ytimg.com/vi/${videoId}/mqdefault.jpg`,
-      }
-    })
-    .filter((item): item is SearchHit => item != null)
+  const j = await res.json();
+  return (j.items ?? [])
+    .filter((it: any) => it?.id?.videoId)
+    .map((it: any) => ({
+      id: it.id.videoId,
+      title: decodeEntities(it.snippet?.title ?? ''),
+      channel: decodeEntities(it.snippet?.channelTitle ?? ''),
+      thumb: it.snippet?.thumbnails?.medium?.url ?? `https://i.ytimg.com/vi/${it.id.videoId}/mqdefault.jpg`,
+    }));
 }
+
+export const thumbFor = (id: string) => `https://i.ytimg.com/vi/${id}/mqdefault.jpg`;
