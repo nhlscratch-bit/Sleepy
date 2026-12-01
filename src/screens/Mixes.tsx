@@ -4,16 +4,10 @@ import { toast } from 'sonner';
 import { PRESETS, type Preset } from '../audio/presets';
 import { Sheet } from '../components/Sheet';
 import type { SavedMix } from '../lib/db';
+import { SoundIcon } from '../components/Icons';
 import { useApp, useDefs } from '../state/store';
 import { TopBar } from './Header';
 
-const WASH_SPOTS = [
-  [-12, -20],
-  [55, -30],
-  [20, 40],
-  [70, 30],
-  [-10, 60],
-];
 
 function relTime(t: number) {
   const d = (Date.now() - t) / 1000;
@@ -26,11 +20,9 @@ function relTime(t: number) {
 }
 
 export function MixesScreen() {
-  const defs = useDefs();
   const mixes = useApp((s) => s.mixes);
   const current = useApp((s) => s.current);
   const playing = useApp((s) => s.playing);
-  const hue = (id: string) => defs.find((d) => d.id === id)?.hue ?? 150;
   const [menuFor, setMenuFor] = useState<SavedMix | null>(null);
 
   function playPreset(p: Preset) {
@@ -45,7 +37,7 @@ export function MixesScreen() {
   }
 
   return (
-    <div className="screen screen-enter">
+    <div className="screen">
       <TopBar />
       <h1 className="large-title">Mixes</h1>
       <p className="subtitle">Start from a scene, or one you’ve saved.</p>
@@ -61,31 +53,15 @@ export function MixesScreen() {
             const ids = Object.keys(p.layers);
             const isCurrent = current.id === p.id;
             return (
-              <button key={p.id} type="button" className="preset" data-current={isCurrent} onClick={() => playPreset(p)}>
-                <span className="preset-wash" aria-hidden="true">
-                  {ids.slice(0, 5).map((id, i) => (
-                    <i
-                      key={id}
-                      style={{
-                        left: `${WASH_SPOTS[i][0]}%`,
-                        top: `${WASH_SPOTS[i][1]}%`,
-                        ['--h' as string]: hue(id),
-                      }}
-                    />
-                  ))}
-                </span>
+              <button key={p.id} type="button" className="scene" data-current={isCurrent} onClick={() => playPreset(p)}>
                 <span>
-                  <span className="preset-name" style={{ display: 'block' }}>
-                    {p.name}
-                  </span>
-                  <span className="preset-blurb" style={{ display: 'block' }}>
-                    {p.blurb}
-                  </span>
+                  <span className="scene-name">{p.name}</span>
+                  <span className="scene-blurb">{p.blurb}</span>
                 </span>
-                <span className="preset-foot">
-                  <span>{ids.length} layers</span>
+                <span className="scene-foot">
+                  <LayerGlyphs ids={ids} on={isCurrent && playing} />
                   <span className="play-chip" aria-hidden="true">
-                    {isCurrent && playing ? <Volume2 size={17} /> : <Play size={16} fill="currentColor" strokeWidth={0} />}
+                    {isCurrent && playing ? <Volume2 size={18} /> : <Play size={17} fill="currentColor" strokeWidth={0} style={{ marginLeft: 2 }} />}
                   </span>
                 </span>
               </button>
@@ -116,11 +92,7 @@ export function MixesScreen() {
               return (
                 <div key={m.id} className="row" data-current={current.id === m.id}>
                   <button type="button" className="row-main" onClick={() => playMix(m)}>
-                    <span className="dots" aria-hidden="true">
-                      {on.slice(0, 8).map(([id]) => (
-                        <i key={id} style={{ ['--h' as string]: hue(id) }} />
-                      ))}
-                    </span>
+                    <LayerGlyphs ids={on.map(([id]) => id)} on={current.id === m.id && playing} max={3} />
                     <span className="row-text">
                       <span className="row-title">{m.name}</span>
                       <span className="row-sub">
@@ -247,5 +219,22 @@ function MixActions({ mix, onClose, onPlay }: { mix: SavedMix | null; onClose: (
         </div>
       )}
     </Sheet>
+  );
+}
+
+/** The mix's layers as a small overlapping stack of their icons. */
+function LayerGlyphs({ ids, on, max = 4 }: { ids: string[]; on: boolean; max?: number }) {
+  const defs = useDefs();
+  const shown = ids.map((id) => defs.find((d) => d.id === id)).filter(Boolean).slice(0, max);
+  const extra = ids.length - shown.length;
+  return (
+    <span className="glyph-stack" data-on={on} aria-hidden="true">
+      {shown.map((d) => (
+        <span key={d!.id}>
+          <SoundIcon name={d!.icon} size={16} />
+        </span>
+      ))}
+      {extra > 0 && <span className="more">+{extra}</span>}
+    </span>
   );
 }

@@ -1,4 +1,4 @@
-import { Settings2 } from 'lucide-react';
+import { Settings } from 'lucide-react';
 import { MoonIcon } from '../components/Icons';
 import { useApp } from '../state/store';
 
@@ -10,7 +10,7 @@ export function TopBar() {
         Sleepy
       </span>
       <button type="button" className="icon-btn" aria-label="Settings" onClick={() => useApp.getState().setSettingsOpen(true)}>
-        <Settings2 size={22} />
+        <Settings size={22} strokeWidth={1.8} />
       </button>
     </header>
   );

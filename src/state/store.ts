@@ -34,6 +34,8 @@ interface State {
   balance: number;
   videoPlaying: boolean;
   settingsOpen: boolean;
+  /** The sound just created, so its tile can arrive with a short entrance. */
+  freshId: string | null;
 
   init(): Promise<void>;
   setTab(t: Tab): void;
@@ -111,6 +113,7 @@ export const useApp = create<State>((set, get) => ({
   balance: 0.7,
   videoPlaying: false,
   settingsOpen: false,
+  freshId: null,
 
   async init() {
     try {
@@ -302,6 +305,7 @@ export const useApp = create<State>((set, get) => ({
       customDefs: [...st.customDefs, def],
       customMeta: { ...st.customMeta, [s.id]: s },
       layers: { ...st.layers, [s.id]: defaultLayer(def) },
+      freshId: s.id,
     }));
     return s;
   },

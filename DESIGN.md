@@ -1,22 +1,31 @@
-# Sleepy design system: "bayou before dawn"
+# Sleepy design system
 
-**Scene:** one tired person in a blacked-out bedroom in the morning, after a 12-hour night shift. That's why the app is dark: low light, low glare, nothing bright until something plays.
+**Scene:** one tired person in a blacked-out bedroom after a 12-hour night shift. The app is black, quiet and legible, and colour only means something.
 
-## Color (OKLCH, `src/styles/app.css`)
-- Ground: swamp-ink green-black `oklch(0.155 0.017 172)`. Raised surfaces step up in lightness at the same hue.
-- Text: moonlit paper `oklch(0.94 0.017 92)`. Secondary text is tinted lichen green, never neutral grey.
-- Action: lantern amber `oklch(0.83 0.115 78)`. It's used only for primary actions and the current selection.
-- Every sound owns a hue (`hue` in the catalog). A tile shows its hue only while it plays, and the room's ambient wash takes on the hues of what's playing.
+## Palette (owner-chosen)
+| Role | Colour | Used for |
+| --- | --- | --- |
+| Black | `#0A0B0C`, surfaces `#131517` / `#1B1E21` / `#262A2E` | Ground, tiles, cards |
+| Cream | `#F2EAD8` | Primary text, primary buttons, play button, master fill |
+| Silver | `#C3C8CE` / `#8F969D` / `#687077` | Secondary and tertiary text, icons, metal knobs |
+| Kelly green | `#4CBB17` | The single "on / playing" accent: switches, lit tiles, living glow, live dot |
+| Powder blue | `#A8CCE8` | Sleep and time only: the timer ring, timer value, selected timer, focus ring |
 
 ## Type
-- Display: Bricolage Grotesque Variable, self-hosted, for titles, section heads and scene names, with tight -0.02em tracking.
-- UI: the system stack (SF Pro on iPhone), with tabular numerals for times and percentages.
+- **Titles and numerals:** SF Pro Rounded (`ui-rounded`), falling back to Nunito off Apple devices.
+- **Body:** SF Pro.
+- **Dynamic Type:** sizes are in rem off `-apple-system-body`, so text follows the iPhone's text-size setting.
 
-## Signature
-The **living glow**: each active tile has a soft light underneath that breathes with that layer's real audio level, read from a per-layer AnalyserNode with fast attack and slow release. Thunder blooms; rain stays steady. Under reduced motion the glow holds still.
+## Shape rule
+Actions and chips are pills, tiles and cards are 20, inputs and icon chips are 12, and sheets are 28 at the top.
 
-## Motion
-Custom ease-out `cubic-bezier(0.23,1,0.32,1)`. Presses scale to 0.97–0.98, sheets use vaul's drawer curve, and screen entry is a single 260 ms fade-rise. Nothing staggers, and reduced motion keeps only the fades.
+## Signature moments
+- **Sleep-timer ring** around the play button: it empties in powder blue as the timer runs, and its track turns green while playing.
+- **Living glow** under lit tiles: it breathes with each layer's real audio level (fast attack, slow release) and is static under Reduce Motion.
 
-## Components
-Sound tiles (18 px radius), segmented control with a sliding thumb, range sliders with a 24 px moon thumb, iOS-style switches tinted per layer, bottom sheets (vaul), a glass tab bar and mini player (blur used only where content scrolls beneath). All touch targets are at least 44 px.
+## Motion (gated by frequency)
+- **Tabs:** no animation, ever.
+- **Presses:** scale 0.94–0.98 over 140–150 ms with `cubic-bezier(0.23,1,0.32,1)`.
+- **Sheets:** vaul. **Toasts:** sonner.
+- **Rare moments only:** a generated sound's waveform reveals left to right over 700 ms, and a newly created sound's tile arrives with `@starting-style` (scale 0.96 plus a fade).
+- **Reduce Motion:** keeps the fades and drops the movement.

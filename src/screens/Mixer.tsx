@@ -32,7 +32,7 @@ export function MixerScreen() {
   }
 
   return (
-    <div className="screen screen-enter">
+    <div className="screen">
       <TopBar />
       <h1 className="large-title">{title}</h1>
       <p className="subtitle tabular" aria-live="polite">
@@ -84,6 +84,9 @@ export function MixerScreen() {
           </div>
         ) : (
           <div className="empty">
+            <span className="empty-icon" aria-hidden="true">
+              <Sparkles size={20} />
+            </span>
             <h3>Nothing of your own yet</h3>
             <p>Describe a sound, like “a ceiling fan on low in a cabin”, and Sleepy will make it into a new layer.</p>
             <button type="button" className="btn btn-quiet" onClick={() => useApp.getState().setTab('create')}>
