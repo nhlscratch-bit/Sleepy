@@ -3,6 +3,7 @@ import { create } from 'zustand';
 import { BUILT_IN_LAYERS, CUSTOM_HUES, type LayerDef } from '../audio/catalog';
 import { engine, isIOS } from '../audio/engine';
 import { PRESETS, type Preset } from '../audio/presets';
+import { requestPersistentStorage } from '../lib/backup';
 import { store as db, uid, type CustomSound, type MixLayerState, type SavedMix, type Settings } from '../lib/db';
 
 export type Tab = 'mixer' | 'mixes' | 'create' | 'watch';
@@ -116,6 +117,7 @@ export const useApp = create<State>((set, get) => ({
   freshId: null,
 
   async init() {
+    requestPersistentStorage();
     try {
       const [mixes, sounds, settings, saved, balance] = await Promise.all([
         db.listMixes(),
