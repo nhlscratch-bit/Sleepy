@@ -8,6 +8,7 @@ import { MixerScreen } from './screens/Mixer';
 import { MixesScreen } from './screens/Mixes';
 import { SettingsSheet } from './screens/Settings';
 import { WatchScreen } from './screens/Watch';
+import { startUpdateChecks } from './lib/updates';
 import { useApp } from './state/store';
 
 function useMediaSession() {
@@ -54,6 +55,7 @@ export function App() {
 
   useEffect(() => {
     useApp.getState().init();
+    startUpdateChecks();
     engine.onError = (def) => toast.error(`Couldn’t load ${def.name}. Check your connection and try again.`);
     // Sleep timer heartbeat. Uses wall-clock time, so it stays right after the phone sleeps.
     const id = setInterval(() => useApp.getState().tickTimer(), 1000);
