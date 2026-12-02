@@ -3,7 +3,7 @@ import { SearchError, type SearchResult } from './youtube';
 /**
  * Dailymotion: public search API (no key needed) and an embeddable player.
  *   GET https://api.dailymotion.com/videos?search=…&fields=…&longer_than=<minutes>
- *   player: https://www.dailymotion.com/embed/video/<id>
+ *   player: https://geo.dailymotion.com/player.html?video=<id>
  */
 
 const FIELDS = 'id,title,owner.screenname,duration,thumbnail_480_url,allow_embed';
@@ -44,9 +44,17 @@ export async function searchDailymotion(
     }));
 }
 
+/**
+ * Dailymotion's current player lives on geo.dailymotion.com; the older
+ * www.dailymotion.com/embed/video/<id> address now answers "Forbidden".
+ */
 export function dailymotionEmbedUrl(id: string) {
-  const p = new URLSearchParams({ autoplay: '1', 'queue-enable': 'false', 'sharing-enable': 'false', 'ui-start-screen-info': '0' });
-  return `https://www.dailymotion.com/embed/video/${encodeURIComponent(id)}?${p}`;
+  return `https://geo.dailymotion.com/player.html?video=${encodeURIComponent(id)}`;
+}
+
+/** The video's own page, for opening in the Dailymotion app or Safari. */
+export function dailymotionPageUrl(id: string) {
+  return `https://www.dailymotion.com/video/${encodeURIComponent(id)}`;
 }
 
 /** Accept dailymotion.com/video/<id> and dai.ly/<id> links. */

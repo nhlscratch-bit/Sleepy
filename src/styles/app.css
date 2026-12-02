@@ -1892,3 +1892,8 @@ button {
 .source-switch + .watch-search {
   margin-top: 12px;
 }
+
+.dm-open {
+  margin-top: 10px;
+  text-decoration: none;
+}
