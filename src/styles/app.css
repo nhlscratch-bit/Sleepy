@@ -1632,3 +1632,255 @@ button {
     transition-duration: 300ms !important;
   }
 }
+
+/* ---------- Watch feed ---------- */
+
+[hidden] {
+  display: none !important;
+}
+
+.title-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.title-row .icon-btn {
+  margin-right: -6px;
+}
+
+.watch-player {
+  margin-top: 18px;
+}
+
+.player-loading {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  color: var(--silver);
+}
+
+.now-watching {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 12px 0 0 2px;
+}
+
+.now-watching .row-title {
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+
+.now-watching .icon-btn {
+  margin-top: -10px;
+  margin-right: -6px;
+}
+
+.watch-search {
+  margin-top: 20px;
+}
+
+.input-lead {
+  position: absolute;
+  left: 14px;
+  color: var(--silver-2);
+  pointer-events: none;
+}
+
+.input.input-with-lead {
+  padding-left: 42px;
+  border-radius: 999px;
+}
+
+.input[type='search']::-webkit-search-cancel-button {
+  -webkit-appearance: none;
+}
+
+.feed-shelf {
+  margin-top: 30px;
+}
+
+.feed-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 12px;
+  min-height: 44px;
+}
+
+.feed-head .section-title {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.feed-head .btn-ghost {
+  min-height: 44px;
+  margin-right: -12px;
+  font-size: 0.84rem;
+}
+
+.feed-error {
+  margin-bottom: 12px;
+}
+
+.feed-none {
+  padding: 8px 0;
+}
+
+.vshelf {
+  display: grid;
+  grid-auto-flow: column;
+  grid-auto-columns: minmax(200px, 64%);
+  gap: 12px;
+  overflow-x: auto;
+  scroll-snap-type: x mandatory;
+  scroll-padding: 0 var(--gutter);
+  margin: 0 calc(var(--gutter) * -1);
+  padding: 0 var(--gutter) 4px;
+  scrollbar-width: none;
+}
+
+.vshelf::-webkit-scrollbar {
+  display: none;
+}
+
+@media (min-width: 700px) {
+  .vshelf {
+    grid-auto-columns: minmax(220px, 30%);
+  }
+}
+
+.vcard {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+  text-align: left;
+  scroll-snap-align: start;
+  transition: transform 150ms var(--ease-out);
+}
+
+.vcard:active {
+  transform: scale(0.98);
+}
+
+.vthumb {
+  position: relative;
+  display: block;
+  aspect-ratio: 16 / 9;
+  margin-bottom: 6px;
+  border-radius: 14px;
+  overflow: hidden;
+  background: var(--surface-2);
+  box-shadow: inset 0 0 0 0.5px var(--hairline);
+}
+
+.vthumb img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+.vcard[data-playing='true'] .vthumb {
+  box-shadow:
+    0 0 0 2px var(--black),
+    0 0 0 4px var(--green);
+}
+
+.vbadge {
+  position: absolute;
+  right: 6px;
+  bottom: 6px;
+  padding: 2px 6px;
+  border-radius: 6px;
+  background: rgb(0 0 0 / 0.78);
+  color: var(--cream);
+  font-family: var(--font-round);
+  font-size: 0.68rem;
+  font-weight: 650;
+}
+
+.vbadge-live {
+  background: var(--green);
+  color: var(--green-ink);
+}
+
+.vtitle {
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  font-size: 0.86rem;
+  font-weight: 600;
+  line-height: 1.28;
+  color: var(--cream);
+}
+
+.vchannel {
+  font-size: 0.74rem;
+  color: var(--silver-2);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.vcard-skeleton {
+  pointer-events: none;
+}
+
+.sk-line {
+  display: block;
+  height: 12px;
+  width: 90%;
+  border-radius: 6px;
+  background: var(--surface-2);
+}
+
+.sk-line.short {
+  width: 55%;
+}
+
+.feed-setup {
+  margin-top: 30px;
+  padding: 20px;
+  border-radius: var(--r-card);
+  background:
+    radial-gradient(90% 60% at 100% 0%, rgb(168 204 232 / 0.08), transparent 70%),
+    var(--surface-1);
+  box-shadow: inset 0 0 0 0.5px var(--hairline);
+}
+
+.feed-setup > p {
+  margin: 8px 0 16px;
+  color: var(--silver);
+  font-size: 0.86rem;
+}
+
+.feed-setup .field-help {
+  margin: 12px 0 0;
+}
+
+.steps {
+  margin: 0 0 18px;
+  padding-left: 1.3em;
+  color: var(--silver);
+  font-size: 0.84rem;
+  line-height: 1.5;
+}
+
+.steps li + li {
+  margin-top: 6px;
+}
+
+.steps a {
+  color: var(--blue);
+  text-underline-offset: 3px;
+}
