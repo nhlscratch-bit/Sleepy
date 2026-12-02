@@ -1,5 +1,6 @@
-import { Check, Eye, EyeOff, Loader2, X } from 'lucide-react';
-import { useState } from 'react';
+import { Check, Download, Eye, EyeOff, Loader2, Upload, X } from 'lucide-react';
+import { useRef, useState } from 'react';
+import { exportBackup, importBackup } from '../lib/backup';
 import { toast } from 'sonner';
 import { SwitchVisual } from '../components/Controls';
 import { Sheet } from '../components/Sheet';
@@ -191,6 +192,8 @@ export function SettingsSheet() {
         </button>
       </div>
 
+      <BackupGroup />
+
       <div className="settings-group" style={{ marginBottom: 8 }}>
         <h3>About</h3>
         <p style={{ marginBottom: 0 }}>
@@ -199,5 +202,97 @@ export function SettingsSheet() {
         </p>
       </div>
     </Sheet>
+  );
+}
+
+function BackupGroup() {
+  const [includeKeys, setIncludeKeys] = useState(true);
+  const [busy, setBusy] = useState<'save' | 'restore' | null>(null);
+  const fileRef = useRef<HTMLInputElement>(null);
+
+  async function save() {
+    setBusy('save');
+    try {
+      const file = await exportBackup(includeKeys);
+      const nav = navigator as Navigator & { canShare?: (d: ShareData) => boolean };
+      if (nav.canShare?.({ files: [file] })) {
+        // iPhone: opens the share sheet, where "Save to Files" keeps it in iCloud Drive.
+        await navigator.share({ files: [file], title: 'Sleepy backup' });
+      } else {
+        const url = URL.createObjectURL(file);
+        const a = document.createElement('a');
+        a.href = url;
+        a.download = file.name;
+        a.click();
+        setTimeout(() => URL.revokeObjectURL(url), 2000);
+      }
+      toast.success('Backup ready');
+    } catch (e) {
+      if ((e as Error).name !== 'AbortError') toast.error('Couldn’t make the backup. Try again.');
+    } finally {
+      setBusy(null);
+    }
+  }
+
+  async function restore(file: File) {
+    setBusy('restore');
+    try {
+      const r = await importBackup(file);
+      toast.success(
+        `Restored ${r.mixes} ${r.mixes === 1 ? 'mix' : 'mixes'} and ${r.sounds} ${r.sounds === 1 ? 'sound' : 'sounds'}${r.keys ? ', plus your keys' : ''}`,
+      );
+      // Reload so every screen picks up the restored data cleanly.
+      setTimeout(() => location.reload(), 900);
+    } catch (e) {
+      toast.error((e as Error).message || 'Couldn’t restore that file.');
+      setBusy(null);
+    }
+  }
+
+  return (
+    <div className="settings-group">
+      <h3>Backup</h3>
+      <p>
+        Your mixes, sounds and keys already stay saved on this device. A backup file keeps them safe if Safari’s data is
+        cleared, and moves them to a new phone or the iPhone app later.
+      </p>
+      <button
+        type="button"
+        className="toggle-row"
+        role="switch"
+        aria-checked={includeKeys}
+        onClick={() => setIncludeKeys(!includeKeys)}
+        style={{ marginBottom: 8 }}
+      >
+        <span>
+          <span style={{ display: 'block', fontWeight: 600 }}>Include API keys</span>
+          <span className="row-sub" style={{ whiteSpace: 'normal' }}>
+            Handy for restoring, but keep the file private if this is on.
+          </span>
+        </span>
+        <SwitchVisual on={includeKeys} />
+      </button>
+      <div className="btn-row">
+        <button type="button" className="btn btn-quiet" onClick={save} disabled={busy !== null}>
+          {busy === 'save' ? <Loader2 size={17} className="spinner" aria-hidden="true" /> : <Download size={17} aria-hidden="true" />}
+          Save backup
+        </button>
+        <button type="button" className="btn btn-quiet" onClick={() => fileRef.current?.click()} disabled={busy !== null}>
+          {busy === 'restore' ? <Loader2 size={17} className="spinner" aria-hidden="true" /> : <Upload size={17} aria-hidden="true" />}
+          Restore
+        </button>
+      </div>
+      <input
+        ref={fileRef}
+        type="file"
+        accept="application/json,.json"
+        hidden
+        onChange={(e) => {
+          const f = e.currentTarget.files?.[0];
+          e.currentTarget.value = '';
+          if (f) restore(f);
+        }}
+      />
+    </div>
   );
 }
