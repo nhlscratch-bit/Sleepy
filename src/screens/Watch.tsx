@@ -528,7 +528,7 @@ export function WatchScreen({ active }: { active: boolean }) {
             <Pencil size={17} aria-hidden="true" /> Edit topics
           </button>
           <p className="field-help" style={{ textAlign: 'center', marginTop: 10 }}>
-            Rows refresh twice a day. Long videos only, all playable here.
+            Rows refresh twice a day. Nothing under 4 minutes, and everything plays right here.
           </p>
         </>
       ) : (
