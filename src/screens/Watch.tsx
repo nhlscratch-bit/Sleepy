@@ -1,10 +1,10 @@
-import { AlertCircle, ClipboardPaste, Loader2, Pencil, Plus, RefreshCw, Search, Trash2, X } from 'lucide-react';
+import { AlertCircle, ClipboardPaste, ExternalLink, Loader2, Pencil, Plus, RefreshCw, Search, Trash2, X } from 'lucide-react';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { toast } from 'sonner';
 import { isIOS } from '../audio/engine';
 import { Segmented, Slider, SwitchVisual } from '../components/Controls';
 import { Sheet } from '../components/Sheet';
-import { dailymotionEmbedUrl, parseDailymotionId, searchDailymotion } from '../lib/dailymotion';
+import { dailymotionEmbedUrl, dailymotionPageUrl, parseDailymotionId, searchDailymotion } from '../lib/dailymotion';
 import { store as db, type RecentVideo } from '../lib/db';
 import { loadShelf, loadTopics, saveTopics, type Topic } from '../lib/feed';
 import {
@@ -438,6 +438,7 @@ export function WatchScreen({ active }: { active: boolean }) {
               src={dailymotionEmbedUrl(current.id)}
               title={current.title}
               allow="autoplay; fullscreen; picture-in-picture; web-share"
+              referrerPolicy="strict-origin-when-cross-origin"
               allowFullScreen
             />
           )}
@@ -460,6 +461,11 @@ export function WatchScreen({ active }: { active: boolean }) {
             <X size={20} />
           </button>
         </div>
+        {isDm && current && (
+          <a className="btn btn-quiet btn-block dm-open" href={dailymotionPageUrl(current.id)} target="_blank" rel="noreferrer">
+            <ExternalLink size={17} aria-hidden="true" /> Won’t play? Open in Dailymotion
+          </a>
+        )}
         {playerError && (
           <div className="callout callout-error" role="alert" style={{ marginTop: 10 }}>
             <AlertCircle size={18} aria-hidden="true" />
