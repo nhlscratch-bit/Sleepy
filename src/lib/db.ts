@@ -28,10 +28,13 @@ export interface CustomSound {
 }
 
 export interface RecentVideo {
-  id: string; // YouTube video id
+  id: string; // video id on its source
   title: string;
   channel?: string;
   watchedAt: number;
+  /** Missing on entries saved before Dailymotion support: those are YouTube. */
+  source?: 'yt' | 'dm';
+  thumb?: string;
 }
 
 export interface Settings {

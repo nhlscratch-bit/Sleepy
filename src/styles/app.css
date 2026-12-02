@@ -1884,3 +1884,11 @@ button {
   color: var(--blue);
   text-underline-offset: 3px;
 }
+
+.source-switch {
+  margin-top: 20px;
+}
+
+.source-switch + .watch-search {
+  margin-top: 12px;
+}
