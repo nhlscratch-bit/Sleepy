@@ -50,6 +50,8 @@ export interface SearchResult {
   title: string;
   channel: string;
   thumb: string;
+  /** ISO-8601 duration from videos.list, when fetched. */
+  duration?: string;
 }
 
 function decodeEntities(s: string) {
@@ -64,8 +66,30 @@ export class SearchError extends Error {
   }
 }
 
-export async function searchYouTube(key: string, q: string, signal?: AbortSignal): Promise<SearchResult[]> {
-  const params = new URLSearchParams({ part: 'snippet', type: 'video', maxResults: '15', q, key, safeSearch: 'none' });
+export interface SearchOptions {
+  max?: number;
+  /** 'long' = over 20 minutes, ideal for watching over a mix. */
+  duration?: 'any' | 'medium' | 'long';
+}
+
+export async function searchYouTube(
+  key: string,
+  q: string,
+  signal?: AbortSignal,
+  opts: SearchOptions = {},
+): Promise<SearchResult[]> {
+  const params = new URLSearchParams({
+    part: 'snippet',
+    type: 'video',
+    maxResults: String(opts.max ?? 15),
+    q,
+    key,
+    safeSearch: 'moderate',
+    // Only videos that are allowed to play inside other sites.
+    videoEmbeddable: 'true',
+    videoSyndicated: 'true',
+  });
+  if (opts.duration && opts.duration !== 'any') params.set('videoDuration', opts.duration);
   let res: Response;
   try {
     res = await fetch(`https://www.googleapis.com/youtube/v3/search?${params}`, { signal });
@@ -93,3 +117,30 @@ export async function searchYouTube(key: string, q: string, signal?: AbortSignal
 }
 
 export const thumbFor = (id: string) => `https://i.ytimg.com/vi/${id}/mqdefault.jpg`;
+
+/** Fill in durations for up to 50 videos in one cheap call (1 quota unit). */
+export async function addDurations(key: string, items: SearchResult[], signal?: AbortSignal): Promise<SearchResult[]> {
+  if (!items.length) return items;
+  try {
+    const params = new URLSearchParams({ part: 'contentDetails', id: items.map((i) => i.id).join(','), key });
+    const res = await fetch(`https://www.googleapis.com/youtube/v3/videos?${params}`, { signal });
+    if (!res.ok) return items;
+    const j = await res.json();
+    const d = new Map<string, string>((j.items ?? []).map((it: any) => [it.id, it.contentDetails?.duration]));
+    return items.map((i) => ({ ...i, duration: d.get(i.id) ?? i.duration }));
+  } catch {
+    return items;
+  }
+}
+
+/** "PT1H2M3S" → "1:02:03"; "PT10H" → "10:00:00". */
+export function formatDuration(iso?: string): string | null {
+  const m = iso?.match(/^P(?:(\d+)D)?T?(?:(\d+)H)?(?:(\d+)M)?(?:(\d+)S)?$/);
+  if (!m) return null;
+  const h = Number(m[1] ?? 0) * 24 + Number(m[2] ?? 0);
+  const min = Number(m[3] ?? 0);
+  const sec = Number(m[4] ?? 0);
+  if (!h && !min && !sec) return null; // live streams report P0D
+  const pad = (n: number) => String(n).padStart(2, '0');
+  return h ? `${h}:${pad(min)}:${pad(sec)}` : `${min}:${pad(sec)}`;
+}
