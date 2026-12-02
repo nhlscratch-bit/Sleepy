@@ -201,7 +201,9 @@ export function WatchScreen({ active }: { active: boolean }) {
   const videoPlaying = useApp((s) => s.videoPlaying);
   const mixOn = useApp((s) => s.playing);
 
-  const [source, setSource] = useState<VideoSource>('yt');
+  const [chosenSource, setSource] = useState<VideoSource>('yt');
+  // Dailymotion only plays inside Sleepy through the owner's own player, so it stays hidden until one is set.
+  const source: VideoSource = dmPlayer ? chosenSource : 'yt';
   const [current, setCurrent] = useState<VideoMeta | null>(null);
   const [playerError, setPlayerError] = useState<string | null>(null);
   const [loadingPlayer, setLoadingPlayer] = useState(false);
@@ -513,17 +515,19 @@ export function WatchScreen({ active }: { active: boolean }) {
         </div>
       </div>
 
-      <div className="source-switch">
-        <Segmented
-          label="Video source"
-          value={source}
-          onChange={chooseSource}
-          options={[
-            { value: 'yt', label: 'YouTube' },
-            { value: 'dm', label: 'Dailymotion' },
-          ]}
-        />
-      </div>
+      {dmPlayer && (
+        <div className="source-switch">
+          <Segmented
+            label="Video source"
+            value={source}
+            onChange={chooseSource}
+            options={[
+              { value: 'yt', label: 'YouTube' },
+              { value: 'dm', label: 'Dailymotion' },
+            ]}
+          />
+        </div>
+      )}
 
       {/* One field: search the current source, or paste a link from either */}
       <form
@@ -642,7 +646,7 @@ export function WatchScreen({ active }: { active: boolean }) {
           </p>
         </>
       ) : (
-        <FeedSetup onUseDailymotion={() => chooseSource('dm')} />
+        <FeedSetup />
       )}
 
       {topics && (
@@ -660,13 +664,13 @@ export function WatchScreen({ active }: { active: boolean }) {
   );
 }
 
-function FeedSetup({ onUseDailymotion }: { onUseDailymotion: () => void }) {
+function FeedSetup() {
   return (
     <section className="feed-setup">
       <h2 className="section-title">Turn on your YouTube feed</h2>
       <p>
         With a free YouTube key, this page fills itself with full episodes, cartoons, comedy, true crime and calm videos
-        so you can just pick one. Takes about five minutes, once. Dailymotion works right now with no key.
+        so you can just pick one. Takes about five minutes, once.
       </p>
       <ol className="steps">
         <li>
@@ -683,9 +687,6 @@ function FeedSetup({ onUseDailymotion }: { onUseDailymotion: () => void }) {
       <div className="btn-row">
         <button type="button" className="btn btn-primary" onClick={() => useApp.getState().setSettingsOpen(true)}>
           Add YouTube key
-        </button>
-        <button type="button" className="btn btn-quiet" onClick={onUseDailymotion}>
-          Use Dailymotion
         </button>
       </div>
       <p className="field-help">It’s free for personal use, and the key stays on this device.</p>

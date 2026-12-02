@@ -176,8 +176,9 @@ export function SettingsSheet() {
       <div className="settings-group">
         <h3>Dailymotion</h3>
         <p>
-          Dailymotion only plays inside sites with their own player. Make a free player in Dailymotion’s Partner HQ and
-          paste its ID here (it starts with x, like x1ab2c).
+          Optional. Adds a Dailymotion tab to Watch. Dailymotion only plays inside sites with their own player: on a
+          computer, open Dailymotion Studio → Embed → Players → Create player, then paste its ID here (it starts with x,
+          like x1ab2c).
         </p>
         <KeyField
           id="dm-player"
