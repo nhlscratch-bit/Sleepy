@@ -43,7 +43,11 @@ export async function exportBackup(includeKeys: boolean): Promise<File> {
       sounds.map(async ({ blob, ...rest }) => ({ ...rest, type: blob.type || 'audio/mpeg', audio: await blobToDataUrl(blob) })),
     ),
     recents,
-    settings: includeKeys ? settings : settings ? { lockScreenMode: settings.lockScreenMode } : undefined,
+    settings: includeKeys
+      ? settings
+      : settings
+        ? { lockScreenMode: settings.lockScreenMode, dailymotionPlayerId: settings.dailymotionPlayerId }
+        : undefined,
   };
   const day = new Date().toISOString().slice(0, 10);
   return new File([JSON.stringify(data)], `sleepy-backup-${day}.json`, { type: 'application/json' });

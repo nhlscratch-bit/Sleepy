@@ -196,6 +196,7 @@ function TopicShelf({
 
 export function WatchScreen({ active }: { active: boolean }) {
   const ytKey = useApp((s) => s.settings.youtubeKey);
+  const dmPlayer = useApp((s) => s.settings.dailymotionPlayerId);
   const balance = useApp((s) => s.balance);
   const videoPlaying = useApp((s) => s.videoPlaying);
   const mixOn = useApp((s) => s.playing);
@@ -434,8 +435,8 @@ export function WatchScreen({ active }: { active: boolean }) {
           </div>
           {isDm && current && (
             <iframe
-              key={current.id}
-              src={dailymotionEmbedUrl(current.id)}
+              key={`${current.id}:${dmPlayer ?? ''}`}
+              src={dailymotionEmbedUrl(current.id, dmPlayer)}
               title={current.title}
               allow="autoplay; fullscreen; picture-in-picture; web-share"
               referrerPolicy="strict-origin-when-cross-origin"
@@ -461,6 +462,19 @@ export function WatchScreen({ active }: { active: boolean }) {
             <X size={20} />
           </button>
         </div>
+        {isDm && current && !dmPlayer && (
+          <div className="callout callout-info" style={{ marginTop: 10 }}>
+            <AlertCircle size={18} aria-hidden="true" />
+            <div>
+              Seeing “Forbidden”? Dailymotion needs a free player ID to play inside Sleepy.
+              <div>
+                <button type="button" className="btn btn-quiet" onClick={() => useApp.getState().setSettingsOpen(true)}>
+                  Add player ID
+                </button>
+              </div>
+            </div>
+          </div>
+        )}
         {isDm && current && (
           <a className="btn btn-quiet btn-block dm-open" href={dailymotionPageUrl(current.id)} target="_blank" rel="noreferrer">
             <ExternalLink size={17} aria-hidden="true" /> Won’t play? Open in Dailymotion

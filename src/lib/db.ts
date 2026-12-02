@@ -40,6 +40,8 @@ export interface RecentVideo {
 export interface Settings {
   elevenLabsKey?: string;
   youtubeKey?: string;
+  /** Dailymotion player ID (from their Partner HQ) used to embed videos. Not a secret. */
+  dailymotionPlayerId?: string;
   lockScreenMode?: boolean;
 }
 

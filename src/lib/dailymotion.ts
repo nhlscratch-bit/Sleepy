@@ -45,11 +45,15 @@ export async function searchDailymotion(
 }
 
 /**
- * Dailymotion's current player lives on geo.dailymotion.com; the older
- * www.dailymotion.com/embed/video/<id> address now answers "Forbidden".
+ * Dailymotion's current player lives on geo.dailymotion.com. Embeds on outside
+ * sites need a player the site owner created in Partner HQ:
+ *   https://geo.dailymotion.com/player/<playerId>.html?video=<id>
  */
-export function dailymotionEmbedUrl(id: string) {
-  return `https://geo.dailymotion.com/player.html?video=${encodeURIComponent(id)}`;
+export function dailymotionEmbedUrl(id: string, playerId?: string) {
+  const v = encodeURIComponent(id);
+  return playerId
+    ? `https://geo.dailymotion.com/player/${encodeURIComponent(playerId)}.html?video=${v}`
+    : `https://geo.dailymotion.com/player.html?video=${v}`;
 }
 
 /** The video's own page, for opening in the Dailymotion app or Safari. */
