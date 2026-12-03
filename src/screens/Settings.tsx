@@ -174,29 +174,6 @@ export function SettingsSheet() {
       </div>
 
       <div className="settings-group">
-        <h3>Dailymotion</h3>
-        <p>
-          Optional. Adds a Dailymotion tab to Watch. Dailymotion only plays inside sites with their own player: on a
-          computer, open Dailymotion Studio → Embed → Players → Create player, then paste its ID here (it starts with x,
-          like x1ab2c).
-        </p>
-        <KeyField
-          id="dm-player"
-          label="Dailymotion player ID"
-          saved={settings.dailymotionPlayerId}
-          placeholder="x1ab2c"
-          onSave={(v) => updateSettings({ dailymotionPlayerId: v.replace(/^.*\/player\//, '').replace(/\.html.*$/, '') })}
-          onRemove={() => updateSettings({ dailymotionPlayerId: undefined })}
-          test={async (v) => {
-            const id = v.replace(/^.*\/player\//, '').replace(/\.html.*$/, '');
-            return /^[a-z0-9]{3,20}$/i.test(id)
-              ? { tone: 'ok', text: 'Saved. Try a Dailymotion video.' }
-              : { tone: 'bad', text: 'That doesn’t look like a player ID' };
-          }}
-        />
-      </div>
-
-      <div className="settings-group">
         <h3>Playback</h3>
         <button
           type="button"

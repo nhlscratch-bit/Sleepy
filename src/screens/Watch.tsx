@@ -1,10 +1,9 @@
-import { AlertCircle, ClipboardPaste, ExternalLink, Loader2, Pencil, Plus, RefreshCw, Search, Trash2, X } from 'lucide-react';
+import { AlertCircle, ClipboardPaste, Loader2, Pencil, Plus, RefreshCw, Search, Trash2, X } from 'lucide-react';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { toast } from 'sonner';
 import { isIOS } from '../audio/engine';
-import { Segmented, Slider, SwitchVisual } from '../components/Controls';
+import { Slider, SwitchVisual } from '../components/Controls';
 import { Sheet } from '../components/Sheet';
-import { dailymotionEmbedUrl, dailymotionPageUrl, parseDailymotionId, searchDailymotion } from '../lib/dailymotion';
 import { store as db, type RecentVideo } from '../lib/db';
 import { loadShelf, loadTopics, saveTopics, type Topic } from '../lib/feed';
 import {
@@ -15,60 +14,31 @@ import {
   SearchError,
   thumbFor,
   type SearchResult,
-  type VideoSource,
 } from '../lib/youtube';
 import { mixGainForBalance, onTimerEnd, onTimerFade, useApp, videoVolumeForBalance } from '../state/store';
 import { TopBar } from './Header';
 
 const ios = typeof navigator !== 'undefined' && isIOS();
 
-const SOURCE_NAME: Record<VideoSource, string> = { yt: 'YouTube', dm: 'Dailymotion' };
-
 interface VideoMeta {
   id: string;
-  source: VideoSource;
   title: string;
   channel?: string;
-  seconds?: number;
-  thumb?: string;
+  duration?: string;
 }
-
-const fromRecent = (r: RecentVideo): VideoMeta => ({
-  id: r.id,
-  source: r.source ?? 'yt',
-  title: r.title,
-  channel: r.channel,
-  thumb: r.thumb,
-});
-
-const sameVideo = (a: VideoMeta | null, b: { id: string; source: VideoSource }) =>
-  Boolean(a && a.id === b.id && a.source === b.source);
 
 // ---------- Cards and shelves ----------
 
-function VideoCard({
-  v,
-  playing,
-  onPlay,
-  showSource,
-}: {
-  v: VideoMeta;
-  playing: boolean;
-  onPlay: (v: VideoMeta) => void;
-  showSource?: boolean;
-}) {
-  const dur = formatDuration(v.seconds);
-  const thumb = v.thumb ?? (v.source === 'yt' ? thumbFor(v.id) : `https://www.dailymotion.com/thumbnail/video/${v.id}`);
+function VideoCard({ v, playing, onPlay }: { v: VideoMeta; playing: boolean; onPlay: (v: VideoMeta) => void }) {
+  const dur = formatDuration(v.duration);
   return (
     <button type="button" className="vcard" data-playing={playing} onClick={() => onPlay(v)}>
       <span className="vthumb">
-        <img src={thumb} alt="" loading="lazy" decoding="async" />
+        <img src={thumbFor(v.id)} alt="" loading="lazy" decoding="async" />
         {playing ? <span className="vbadge vbadge-live">Playing</span> : dur && <span className="vbadge tabular">{dur}</span>}
       </span>
       <span className="vtitle">{v.title}</span>
-      <span className="vchannel">
-        {[v.channel, showSource ? SOURCE_NAME[v.source] : null].filter(Boolean).join(' · ')}
-      </span>
+      {v.channel && <span className="vchannel">{v.channel}</span>}
     </button>
   );
 }
@@ -113,17 +83,15 @@ function Shelf({
 /** One topic row. Loads itself the first time it scrolls near the screen. */
 function TopicShelf({
   topic,
-  source,
   apiKey,
   refreshToken,
-  current,
+  currentId,
   onPlay,
 }: {
   topic: Topic;
-  source: VideoSource;
-  apiKey?: string;
+  apiKey: string;
   refreshToken: number;
-  current: VideoMeta | null;
+  currentId: string | null;
   onPlay: (v: VideoMeta) => void;
 }) {
   const ref = useRef<HTMLDivElement>(null);
@@ -148,7 +116,7 @@ function TopicShelf({
     lastToken.current = refreshToken;
     const ac = new AbortController();
     setError(null);
-    loadShelf(source, apiKey, topic, force, ac.signal)
+    loadShelf(apiKey, topic, force, ac.signal)
       .then((r) => {
         setItems(r.items);
         setStale(Boolean(r.stale));
@@ -158,7 +126,7 @@ function TopicShelf({
         if ((e as Error).name !== 'AbortError') setError(e as SearchError);
       });
     return () => ac.abort();
-  }, [visible, source, apiKey, topic, refreshToken, attempt]);
+  }, [visible, apiKey, topic, refreshToken, attempt]);
 
   return (
     <div ref={ref}>
@@ -185,7 +153,7 @@ function TopicShelf({
         {items === null && !error && <SkeletonCards />}
         {items?.length === 0 && <p className="field-help feed-none">Nothing found for this topic right now.</p>}
         {items?.map((v) => (
-          <VideoCard key={v.id} v={v} playing={sameVideo(current, v)} onPlay={onPlay} />
+          <VideoCard key={v.id} v={v} playing={v.id === currentId} onPlay={onPlay} />
         ))}
       </Shelf>
     </div>
@@ -196,14 +164,10 @@ function TopicShelf({
 
 export function WatchScreen({ active }: { active: boolean }) {
   const ytKey = useApp((s) => s.settings.youtubeKey);
-  const dmPlayer = useApp((s) => s.settings.dailymotionPlayerId);
   const balance = useApp((s) => s.balance);
   const videoPlaying = useApp((s) => s.videoPlaying);
   const mixOn = useApp((s) => s.playing);
 
-  const [chosenSource, setSource] = useState<VideoSource>('yt');
-  // Dailymotion only plays inside Sleepy through the owner's own player, so it stays hidden until one is set.
-  const source: VideoSource = dmPlayer ? chosenSource : 'yt';
   const [current, setCurrent] = useState<VideoMeta | null>(null);
   const [playerError, setPlayerError] = useState<string | null>(null);
   const [loadingPlayer, setLoadingPlayer] = useState(false);
@@ -215,7 +179,7 @@ export function WatchScreen({ active }: { active: boolean }) {
 
   const [query, setQuery] = useState('');
   const [fieldError, setFieldError] = useState<string | null>(null);
-  const [results, setResults] = useState<{ q: string; source: VideoSource; items: SearchResult[] } | null>(null);
+  const [results, setResults] = useState<{ q: string; items: SearchResult[] } | null>(null);
   const [searching, setSearching] = useState(false);
   const searchAbort = useRef<AbortController | null>(null);
 
@@ -230,7 +194,6 @@ export function WatchScreen({ active }: { active: boolean }) {
   useEffect(() => {
     db.listRecents().then(setRecents).catch(() => {});
     loadTopics().then(setTopics).catch(() => setTopics([]));
-    db.get<VideoSource>('watch:source').then((s) => s && setSource(s)).catch(() => {});
   }, []);
 
   useEffect(() => {
@@ -239,13 +202,10 @@ export function WatchScreen({ active }: { active: boolean }) {
 
   // The sleep timer fades and then stops the video along with the mix.
   useEffect(() => {
-    const offEnd = onTimerEnd(() => {
-      playerRef.current?.pauseVideo?.();
-      if (currentRef.current?.source === 'dm') closeRef.current();
-    });
+    const offEnd = onTimerEnd(() => playerRef.current?.pauseVideo?.());
     const offFade = onTimerFade((seconds) => {
       const p = playerRef.current;
-      if (!p?.getVolume || currentRef.current?.source !== 'yt') return;
+      if (!p?.getVolume) return;
       const start = p.getVolume();
       const t0 = Date.now();
       const id = setInterval(() => {
@@ -260,27 +220,21 @@ export function WatchScreen({ active }: { active: boolean }) {
     };
   }, []);
 
-  function chooseSource(s: VideoSource) {
-    setSource(s);
-    setResults(null);
-    setFieldError(null);
-    db.set('watch:source', s).catch(() => {});
-  }
-
-  const remember = useCallback(async (meta: VideoMeta) => {
-    let title = meta.title;
-    let channel = meta.channel;
-    if (meta.source === 'yt') {
-      const data = (playerRef.current as unknown as { getVideoData?: () => { title?: string; author?: string } })?.getVideoData?.();
-      if (title === 'YouTube video' && data?.title) title = data.title;
-      channel = channel || data?.author;
-      if (title !== meta.title || channel !== meta.channel) {
-        const next = { ...meta, title, channel };
-        currentRef.current = next;
-        setCurrent(next);
-      }
+  const remember = useCallback(async () => {
+    const meta = currentRef.current;
+    if (!meta) return;
+    const data = (playerRef.current as unknown as { getVideoData?: () => { title?: string; author?: string } })?.getVideoData?.();
+    const v: RecentVideo = {
+      id: meta.id,
+      title: meta.title !== 'YouTube video' ? meta.title : data?.title || meta.title,
+      channel: meta.channel || data?.author,
+      watchedAt: Date.now(),
+    };
+    if (v.title !== meta.title || v.channel !== meta.channel) {
+      const next = { ...meta, title: v.title, channel: v.channel };
+      currentRef.current = next;
+      setCurrent(next);
     }
-    const v: RecentVideo = { id: meta.id, source: meta.source, thumb: meta.thumb, title, channel, watchedAt: Date.now() };
     await db.putRecent(v).catch(() => {});
     setRecents((r) => [v, ...r.filter((x) => x.id !== v.id)].slice(0, 30));
   }, []);
@@ -291,16 +245,6 @@ export function WatchScreen({ active }: { active: boolean }) {
       currentRef.current = meta;
       setCurrent(meta);
       window.scrollTo({ top: 0, behavior: 'smooth' });
-
-      if (meta.source === 'dm') {
-        // Dailymotion plays in its own embed; pause any YouTube video first.
-        playerRef.current?.pauseVideo?.();
-        setLoadingPlayer(false);
-        useApp.getState().setVideoPlaying(true);
-        if (meta.title !== 'Dailymotion video') remember(meta);
-        return;
-      }
-
       if (playerRef.current) {
         playerRef.current.loadVideoById(meta.id);
         return;
@@ -318,13 +262,12 @@ export function WatchScreen({ active }: { active: boolean }) {
             onReady: (e) => {
               setLoadingPlayer(false);
               e.target.setVolume(videoVolumeForBalance(useApp.getState().balance));
-              if (currentRef.current?.source === 'yt') e.target.playVideo();
+              e.target.playVideo();
             },
             onStateChange: (e) => {
-              if (currentRef.current?.source !== 'yt') return;
               const isPlaying = e.data === YTApi.PlayerState.PLAYING;
               useApp.getState().setVideoPlaying(isPlaying);
-              if (isPlaying && currentRef.current) remember(currentRef.current);
+              if (isPlaying) remember();
             },
             onError: (e) => {
               setLoadingPlayer(false);
@@ -353,22 +296,19 @@ export function WatchScreen({ active }: { active: boolean }) {
     currentRef.current = null;
     setCurrent(null);
   }
-  const closeRef = useRef(close);
-  closeRef.current = close;
 
   async function submit(value = query) {
     const text = value.trim();
     if (!text) return;
-    const yt = parseYouTubeId(text);
-    const dm = yt ? null : parseDailymotionId(text);
-    if (yt || dm) {
+    const id = parseYouTubeId(text);
+    if (id) {
       setFieldError(null);
       setQuery('');
-      play(yt ? { id: yt, source: 'yt', title: 'YouTube video' } : { id: dm!, source: 'dm', title: 'Dailymotion video' });
+      play({ id, title: 'YouTube video' });
       return;
     }
-    if (source === 'yt' && !ytKey) {
-      setFieldError('That isn’t a video link. Add a YouTube key in Settings to search, or switch to Dailymotion.');
+    if (!ytKey) {
+      setFieldError('That isn’t a YouTube link. Add a YouTube key in Settings to search instead.');
       return;
     }
     searchAbort.current?.abort();
@@ -377,11 +317,8 @@ export function WatchScreen({ active }: { active: boolean }) {
     setSearching(true);
     setFieldError(null);
     try {
-      const items =
-        source === 'yt'
-          ? await searchYouTube(ytKey!, text, ac.signal, { max: 12 })
-          : await searchDailymotion(text, ac.signal, { max: 16, minMinutes: 1 });
-      setResults({ q: text, source, items });
+      const items = await searchYouTube(ytKey, text, ac.signal, { max: 12 });
+      setResults({ q: text, items });
     } catch (err) {
       if ((err as Error).name === 'AbortError') return;
       setFieldError(err instanceof SearchError ? err.message : 'Search failed. Try again.');
@@ -403,17 +340,14 @@ export function WatchScreen({ active }: { active: boolean }) {
   const mixPct = Math.round(mixGainForBalance(balance, true) * 100);
   const vidPct = videoVolumeForBalance(balance);
   const shown = topics?.filter((t) => t.enabled) ?? [];
-  const feedReady = source === 'dm' || Boolean(ytKey);
-  const isDm = current?.source === 'dm';
-  // Dailymotion's player volume can't be set from here; the slider then only moves the mix.
-  const videoLabel = ios || isDm ? 'device' : `${vidPct}%`;
+  const currentId = current?.id ?? null;
 
   return (
     <div className="screen" hidden={!active}>
       <TopBar />
       <div className="title-row">
         <h1 className="large-title">Watch</h1>
-        {feedReady && (
+        {ytKey && (
           <button
             type="button"
             className="icon-btn"
@@ -427,25 +361,13 @@ export function WatchScreen({ active }: { active: boolean }) {
           </button>
         )}
       </div>
-      <p className="subtitle">Something on screen, your mix underneath.</p>
+      <p className="subtitle">Something calm on screen, your mix underneath.</p>
 
       {/* Player */}
       <div className="watch-player" hidden={!current}>
         <div className="player-frame">
-          <div hidden={isDm} style={{ position: 'absolute', inset: 0 }}>
-            <div ref={hostRef} />
-          </div>
-          {isDm && current && (
-            <iframe
-              key={`${current.id}:${dmPlayer ?? ''}`}
-              src={dailymotionEmbedUrl(current.id, dmPlayer)}
-              title={current.title}
-              allow="autoplay; fullscreen; picture-in-picture; web-share"
-              referrerPolicy="strict-origin-when-cross-origin"
-              allowFullScreen
-            />
-          )}
-          {loadingPlayer && !isDm && (
+          <div ref={hostRef} />
+          {loadingPlayer && (
             <div className="player-loading">
               <Loader2 className="spinner" size={28} aria-label="Loading video" />
             </div>
@@ -456,32 +378,12 @@ export function WatchScreen({ active }: { active: boolean }) {
             <span className="row-title" style={{ whiteSpace: 'normal' }}>
               {current?.title}
             </span>
-            <span className="row-sub">
-              {[current?.channel, current ? SOURCE_NAME[current.source] : null].filter(Boolean).join(' · ')}
-            </span>
+            {current?.channel && <span className="row-sub">{current.channel}</span>}
           </div>
           <button type="button" className="icon-btn" aria-label="Close video" onClick={close}>
             <X size={20} />
           </button>
         </div>
-        {isDm && current && !dmPlayer && (
-          <div className="callout callout-info" style={{ marginTop: 10 }}>
-            <AlertCircle size={18} aria-hidden="true" />
-            <div>
-              Seeing “Forbidden”? Dailymotion needs a free player ID to play inside Sleepy.
-              <div>
-                <button type="button" className="btn btn-quiet" onClick={() => useApp.getState().setSettingsOpen(true)}>
-                  Add player ID
-                </button>
-              </div>
-            </div>
-          </div>
-        )}
-        {isDm && current && (
-          <a className="btn btn-quiet btn-block dm-open" href={dailymotionPageUrl(current.id)} target="_blank" rel="noreferrer">
-            <ExternalLink size={17} aria-hidden="true" /> Won’t play? Open in Dailymotion
-          </a>
-        )}
         {playerError && (
           <div className="callout callout-error" role="alert" style={{ marginTop: 10 }}>
             <AlertCircle size={18} aria-hidden="true" />
@@ -494,42 +396,28 @@ export function WatchScreen({ active }: { active: boolean }) {
               Mix <strong className="tabular">{mixPct}%</strong>
             </span>
             <span>
-              Video <strong className="tabular">{videoLabel}</strong>
+              Video <strong className="tabular">{ios ? 'device' : `${vidPct}%`}</strong>
             </span>
           </div>
           <Slider
             label="Balance between your mix and the video"
             value={balance}
             onChange={(b) => useApp.getState().setBalance(b)}
-            valueText={`Mix ${mixPct}%, video ${videoLabel}`}
+            valueText={`Mix ${mixPct}%, video ${vidPct}%`}
           />
           <p className="field-help" style={{ paddingBottom: 4 }}>
             {!mixOn
               ? 'Your mix is paused. Start it from the Mixer to hear it underneath.'
               : !videoPlaying
                 ? 'The mix plays at full level until the video starts.'
-                : ios || isDm
-                  ? 'The video’s volume follows your device; this sets how far the mix steps back.'
+                : ios
+                  ? 'On iPhone the video follows the side buttons; this sets how far the mix steps back.'
                   : 'Slide right to let the video lead and tuck the mix underneath.'}
           </p>
         </div>
       </div>
 
-      {dmPlayer && (
-        <div className="source-switch">
-          <Segmented
-            label="Video source"
-            value={source}
-            onChange={chooseSource}
-            options={[
-              { value: 'yt', label: 'YouTube' },
-              { value: 'dm', label: 'Dailymotion' },
-            ]}
-          />
-        </div>
-      )}
-
-      {/* One field: search the current source, or paste a link from either */}
+      {/* One field: search, or paste a link */}
       <form
         className="watch-search"
         role="search"
@@ -547,15 +435,15 @@ export function WatchScreen({ active }: { active: boolean }) {
             autoComplete="off"
             autoCapitalize="off"
             spellCheck={false}
-            placeholder={feedReady ? `Search ${SOURCE_NAME[source]}, or paste a link` : 'Paste a YouTube link'}
-            aria-label={feedReady ? `Search ${SOURCE_NAME[source]} or paste a link` : 'Paste a YouTube link'}
+            placeholder={ytKey ? 'Search, or paste a link' : 'Paste a YouTube link'}
+            aria-label={ytKey ? 'Search YouTube or paste a link' : 'Paste a YouTube link'}
             value={query}
             aria-invalid={Boolean(fieldError)}
             onChange={(e) => {
               setQuery(e.target.value);
               setFieldError(null);
             }}
-            enterKeyHint={feedReady ? 'search' : 'go'}
+            enterKeyHint={ytKey ? 'search' : 'go'}
           />
           {searching ? (
             <span className="icon-btn" aria-hidden="true">
@@ -578,7 +466,7 @@ export function WatchScreen({ active }: { active: boolean }) {
         )}
       </form>
 
-      {results && results.source === source && (
+      {results && (
         <Shelf
           title={`“${results.q}”`}
           action={
@@ -590,7 +478,7 @@ export function WatchScreen({ active }: { active: boolean }) {
           {results.items.length === 0 ? (
             <p className="field-help feed-none">Nothing found. Try fewer words.</p>
           ) : (
-            results.items.map((v) => <VideoCard key={v.id} v={v} playing={sameVideo(current, v)} onPlay={play} />)
+            results.items.map((v) => <VideoCard key={v.id} v={v} playing={v.id === currentId} onPlay={play} />)
           )}
         </Shelf>
       )}
@@ -611,24 +499,22 @@ export function WatchScreen({ active }: { active: boolean }) {
             </button>
           }
         >
-          {recents.map((r) => {
-            const v = fromRecent(r);
-            return <VideoCard key={`${v.source}:${v.id}`} v={v} playing={sameVideo(current, v)} onPlay={play} showSource />;
-          })}
+          {recents.map((v) => (
+            <VideoCard key={v.id} v={v} playing={v.id === currentId} onPlay={play} />
+          ))}
         </Shelf>
       )}
 
-      {feedReady ? (
+      {ytKey ? (
         <>
           {seen &&
             shown.map((t) => (
               <TopicShelf
-                key={`${source}:${t.id}:${t.query}`}
+                key={`${t.id}:${t.query}`}
                 topic={t}
-                source={source}
                 apiKey={ytKey}
                 refreshToken={refreshToken}
-                current={current}
+                currentId={currentId}
                 onPlay={play}
               />
             ))}
@@ -667,10 +553,10 @@ export function WatchScreen({ active }: { active: boolean }) {
 function FeedSetup() {
   return (
     <section className="feed-setup">
-      <h2 className="section-title">Turn on your YouTube feed</h2>
+      <h2 className="section-title">Turn on your feed</h2>
       <p>
-        With a free YouTube key, this page fills itself with full episodes, cartoons, comedy, true crime and calm videos
-        so you can just pick one. Takes about five minutes, once.
+        With a free YouTube key, this page fills itself with long, calm videos (rain, fireplaces, slow nature films, night
+        drives) so you can just pick one. Takes about five minutes, once.
       </p>
       <ol className="steps">
         <li>
@@ -684,11 +570,9 @@ function FeedSetup() {
         <li>Go to Credentials → Create credentials → API key, and copy it.</li>
         <li>Paste it in Sleepy’s Settings under YouTube.</li>
       </ol>
-      <div className="btn-row">
-        <button type="button" className="btn btn-primary" onClick={() => useApp.getState().setSettingsOpen(true)}>
-          Add YouTube key
-        </button>
-      </div>
+      <button type="button" className="btn btn-primary" onClick={() => useApp.getState().setSettingsOpen(true)}>
+        Add YouTube key
+      </button>
       <p className="field-help">It’s free for personal use, and the key stays on this device.</p>
     </section>
   );
@@ -709,7 +593,7 @@ function TopicsSheet({
   const [words, setWords] = useState('');
 
   return (
-    <Sheet open={open} onOpenChange={onOpenChange} title="Topics" description="Choose what fills your Watch feed, on both YouTube and Dailymotion.">
+    <Sheet open={open} onOpenChange={onOpenChange} title="Topics" description="Choose what fills your Watch feed.">
       <div className="list" style={{ marginBottom: 24 }}>
         {topics.map((t) => (
           <div className="row" key={t.id}>
@@ -765,7 +649,7 @@ function TopicsSheet({
             value={title}
             maxLength={30}
             onChange={(e) => setTitle(e.target.value)}
-            placeholder="Rick and Morty"
+            placeholder="Snowy cabins"
             autoComplete="off"
           />
         </div>
@@ -779,7 +663,7 @@ function TopicsSheet({
             value={words}
             maxLength={80}
             onChange={(e) => setWords(e.target.value)}
-            placeholder="rick and morty full episode"
+            placeholder="snowy cabin night ambience 4k"
             autoComplete="off"
             enterKeyHint="done"
           />

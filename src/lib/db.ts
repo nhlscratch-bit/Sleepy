@@ -28,20 +28,15 @@ export interface CustomSound {
 }
 
 export interface RecentVideo {
-  id: string; // video id on its source
+  id: string; // YouTube video id
   title: string;
   channel?: string;
   watchedAt: number;
-  /** Missing on entries saved before Dailymotion support: those are YouTube. */
-  source?: 'yt' | 'dm';
-  thumb?: string;
 }
 
 export interface Settings {
   elevenLabsKey?: string;
   youtubeKey?: string;
-  /** Dailymotion player ID (from their Partner HQ) used to embed videos. Not a secret. */
-  dailymotionPlayerId?: string;
   lockScreenMode?: boolean;
 }
 
@@ -94,7 +89,11 @@ export const store = {
 
   async listRecents() {
     const all = await (await db()).getAllFromIndex('recents', 'watchedAt');
-    return all.reverse().slice(0, 30);
+    // Skip history left by the retired Dailymotion tab.
+    return all
+      .filter((r) => (r as RecentVideo & { source?: string }).source !== 'dm')
+      .reverse()
+      .slice(0, 30);
   },
   async putRecent(v: RecentVideo) {
     await (await db()).put('recents', v);
