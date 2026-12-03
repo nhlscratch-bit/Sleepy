@@ -1,12 +1,11 @@
 import { store as db } from './db';
-import { searchDailymotion } from './dailymotion';
-import { addDurations, searchYouTube, SearchError, type SearchOptions, type SearchResult, type VideoSource } from './youtube';
+import { addDurations, searchYouTube, SearchError, type SearchOptions, type SearchResult } from './youtube';
 
 /**
  * The Watch feed: topic rows, each filled by one or more YouTube searches whose
  * results are interleaved, de-duplicated, stripped of anything under 4 minutes,
  * and cached on the device for 12 hours. Rows only load when scrolled to.
- * YouTube searches cost 100 of the free 10,000 daily quota units; Dailymotion needs no key.
+ * Each search costs 100 of the free 10,000 daily quota units.
  */
 
 export interface Topic {
@@ -101,32 +100,25 @@ export interface ShelfResult {
   error?: SearchError;
 }
 
-/** Run one search on the chosen source. */
-async function searchOne(source: VideoSource, key: string | undefined, q: string, topic: Topic, max: number, signal?: AbortSignal) {
-  if (source === 'dm') {
-    return searchDailymotion(q, signal, { max, minMinutes: topic.duration === 'long' ? 20 : 4 });
-  }
-  if (!key) throw new SearchError('bad-key', 'Add a YouTube key in Settings to load YouTube rows.');
-  return searchYouTube(key, q, signal, { max, duration: topic.duration ?? 'any' });
+function seconds(iso?: string): number | null {
+  const m = iso?.match(/^P(?:(\d+)D)?T?(?:(\d+)H)?(?:(\d+)M)?(?:(\d+)S)?$/);
+  if (!m) return null;
+  return Number(m[1] ?? 0) * 86400 + Number(m[2] ?? 0) * 3600 + Number(m[3] ?? 0) * 60 + Number(m[4] ?? 0);
 }
 
-export async function loadShelf(
-  source: VideoSource,
-  key: string | undefined,
-  topic: Topic,
-  force = false,
-  signal?: AbortSignal,
-): Promise<ShelfResult> {
+export async function loadShelf(key: string, topic: Topic, force = false, signal?: AbortSignal): Promise<ShelfResult> {
   const queries = topic.queries?.length ? topic.queries : [topic.query];
   const sig = `${queries.join('|')}#${topic.duration ?? 'any'}`;
-  const cacheKey = `feed:shelf:${source}:${topic.id}`;
+  const cacheKey = `feed:shelf:${topic.id}`;
   const cached = await db.get<Cached>(cacheKey);
   const fresh = cached && cached.sig === sig && Date.now() - cached.at < TTL;
   if (fresh && !force) return { items: cached.items, at: cached.at };
 
   try {
     const per = Math.min(25, Math.ceil(ROW_SIZE / queries.length) + 3);
-    const settled = await Promise.allSettled(queries.map((q) => searchOne(source, key, q, topic, per, signal)));
+    const settled = await Promise.allSettled(
+      queries.map((q) => searchYouTube(key, q, signal, { max: per, duration: topic.duration ?? 'any' })),
+    );
     const lists = settled.flatMap((r) => (r.status === 'fulfilled' ? [r.value] : []));
     if (!lists.length) throw (settled[0] as PromiseRejectedResult).reason;
 
@@ -142,9 +134,12 @@ export async function loadShelf(
         }
       }
     }
-    const withDur = source === 'yt' && key ? await addDurations(key, mixed.slice(0, 50), signal) : mixed;
-    // Nothing short: clips under 4 minutes don't help anyone fall asleep. Live streams (no length) stay.
-    const items = withDur.filter((v) => !v.seconds || v.seconds >= MIN_SECONDS).slice(0, ROW_SIZE);
+    const withDur = await addDurations(key, mixed.slice(0, 50), signal);
+    // Nothing short: clips under 4 minutes don't help anyone fall asleep. Live streams (no duration) stay.
+    const items = withDur.filter((v) => {
+      const s = seconds(v.duration);
+      return s === null || s === 0 || s >= MIN_SECONDS;
+    }).slice(0, ROW_SIZE);
 
     const entry: Cached = { at: Date.now(), sig, items };
     await db.set(cacheKey, entry);

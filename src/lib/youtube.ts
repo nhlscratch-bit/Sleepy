@@ -45,17 +45,13 @@ export function loadYouTubeApi(): Promise<typeof YT> {
   return apiPromise;
 }
 
-export type VideoSource = 'yt' | 'dm';
-
-/** A video from either source, in one shape the feed and player share. */
 export interface SearchResult {
   id: string;
-  source: VideoSource;
   title: string;
   channel: string;
   thumb: string;
-  /** Length in seconds, when known (0 or missing for live streams). */
-  seconds?: number;
+  /** ISO-8601 duration from videos.list, when fetched. */
+  duration?: string;
 }
 
 function decodeEntities(s: string) {
@@ -114,7 +110,6 @@ export async function searchYouTube(
     .filter((it: any) => it?.id?.videoId)
     .map((it: any) => ({
       id: it.id.videoId,
-      source: 'yt' as const,
       title: decodeEntities(it.snippet?.title ?? ''),
       channel: decodeEntities(it.snippet?.channelTitle ?? ''),
       thumb: it.snippet?.thumbnails?.medium?.url ?? `https://i.ytimg.com/vi/${it.id.videoId}/mqdefault.jpg`,
@@ -123,14 +118,7 @@ export async function searchYouTube(
 
 export const thumbFor = (id: string) => `https://i.ytimg.com/vi/${id}/mqdefault.jpg`;
 
-/** ISO-8601 duration ("PT1H2M3S") to seconds. */
-export function isoToSeconds(iso?: string): number | undefined {
-  const m = iso?.match(/^P(?:(\d+)D)?T?(?:(\d+)H)?(?:(\d+)M)?(?:(\d+)S)?$/);
-  if (!m) return undefined;
-  return Number(m[1] ?? 0) * 86400 + Number(m[2] ?? 0) * 3600 + Number(m[3] ?? 0) * 60 + Number(m[4] ?? 0);
-}
-
-/** Fill in durations for up to 50 YouTube videos in one cheap call (1 quota unit). */
+/** Fill in durations for up to 50 videos in one cheap call (1 quota unit). */
 export async function addDurations(key: string, items: SearchResult[], signal?: AbortSignal): Promise<SearchResult[]> {
   if (!items.length) return items;
   try {
@@ -139,18 +127,20 @@ export async function addDurations(key: string, items: SearchResult[], signal?: 
     if (!res.ok) return items;
     const j = await res.json();
     const d = new Map<string, string>((j.items ?? []).map((it: any) => [it.id, it.contentDetails?.duration]));
-    return items.map((i) => ({ ...i, seconds: isoToSeconds(d.get(i.id)) ?? i.seconds }));
+    return items.map((i) => ({ ...i, duration: d.get(i.id) ?? i.duration }));
   } catch {
     return items;
   }
 }
 
-/** 3725 → "1:02:05"; 36000 → "10:00:00". */
-export function formatDuration(seconds?: number): string | null {
-  if (!seconds) return null; // unknown, or a live stream
-  const h = Math.floor(seconds / 3600);
-  const m = Math.floor((seconds % 3600) / 60);
-  const s = Math.floor(seconds % 60);
+/** "PT1H2M3S" → "1:02:03"; "PT10H" → "10:00:00". */
+export function formatDuration(iso?: string): string | null {
+  const m = iso?.match(/^P(?:(\d+)D)?T?(?:(\d+)H)?(?:(\d+)M)?(?:(\d+)S)?$/);
+  if (!m) return null;
+  const h = Number(m[1] ?? 0) * 24 + Number(m[2] ?? 0);
+  const min = Number(m[3] ?? 0);
+  const sec = Number(m[4] ?? 0);
+  if (!h && !min && !sec) return null; // live streams report P0D
   const pad = (n: number) => String(n).padStart(2, '0');
-  return h ? `${h}:${pad(m)}:${pad(s)}` : `${m}:${pad(s)}`;
+  return h ? `${h}:${pad(min)}:${pad(sec)}` : `${min}:${pad(sec)}`;
 }
